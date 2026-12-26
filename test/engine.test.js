@@ -29,7 +29,7 @@ test('點燈人擋住影子；占卜師看得到暗河', () => {
 test('面具商騙過占卜師；貓看得到誰去找誰', () => {
   const g = setup(['shade', 'masker', 'reader', 'cat', 'folk', 'folk', 'folk'], { mode: 'blitz' });
   const [s, m, r, c, f] = ['shade', 'masker', 'reader', 'cat', 'folk'].map((x) => at(g, x));
-  all(g, { [s]: f, [m]: f, [r]: m, [c]: s });
+  all(g, { [s]: f, [m]: f, [r]: m, [c]: Math.min(s, m) }); // 先選的那位親自動手
   assert.equal(g.P[r].notes.find((n) => n.k === 'read').river, false);
   assert.equal(g.P[c].notes.find((n) => n.k === 'follow').to, f);
   assert.equal(g.P[f].alive, false);
