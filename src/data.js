@@ -21,65 +21,62 @@ export const PLACES = {
   caravan: { name: '駱駝驛站', kind: 'source', good: 'rug', x: 21, z: 7, line: '商隊帶來的手織地毯' },
 };
 export const PLACE_IDS = Object.keys(PLACES);
-/** 路：walk 走路、bridge 過橋、ferry 搭渡輪（起霧會停駛） */
+/** 路：每段是 [走法, 長度]。長度和 3D 城市裡的路一樣。渡輪開了就不能回頭，起霧會停駛。 */
 export const ROADS = [
-  ['bazaar', 'lamps', 'walk'], ['bazaar', 'port', 'walk'], ['bazaar', 'palace', 'walk'], ['port', 'palace', 'walk'],
-  ['port', 'cafe', 'bridge'], ['cafe', 'lamps', 'ferry'], ['cafe', 'tiles', 'walk'],
-  ['tiles', 'rose', 'ferry'], ['rose', 'caravan', 'walk'], ['caravan', 'palace', 'ferry'],
+  ['bazaar', 'lamps', [['walk', 17.2]]], ['bazaar', 'port', [['walk', 18]]], ['bazaar', 'palace', [['walk', 15]]], ['port', 'palace', [['walk', 17.3]]],
+  ['port', 'cafe', [['walk', 6], ['bridge', 8.6], ['walk', 5.6]]], ['cafe', 'lamps', [['walk', 6.9], ['ferry', 9.9], ['walk', 13.6]]], ['cafe', 'tiles', [['walk', 13.4]]],
+  ['tiles', 'rose', [['walk', 6.5], ['ferry', 7.5], ['walk', 6.5]]], ['rose', 'caravan', [['walk', 23.6]]], ['caravan', 'palace', [['walk', 6.7], ['ferry', 5.9], ['walk', 5.2]]],
 ];
 
-/** 每件工具都會讓店裡多亮一盞燈 */
+/** 工具一直有效，買了也多兩盞燈 */
 export const TOOLS = {
-  cart: { name: '大推車', line: '可以多載 4 件貨' },
-  pony: { name: '小馬', line: '每次多走一站不用付車錢' },
-  sign: { name: '金字招牌', line: '賣貨時每件多賺 1 元' },
-  helper: { name: '小學徒', line: '進貨免費，還多拿 1 件' },
-  teapot: { name: '銅茶壺', line: '每天早上多 3 元' },
+  cart: { name: '大推車', line: '多載 3 件貨' },
+  pony: { name: '小馬', line: '跑得更快' },
+  sign: { name: '金字招牌', line: '賣貨每件多 1 元' },
+  helper: { name: '小學徒', line: '搬貨快一倍' },
+  teapot: { name: '銅茶壺', line: '請守衛喝茶，沒人能搶你' },
 };
 export const TOOL_IDS = Object.keys(TOOLS);
 
-/** 咖啡館聽來的人情，用一次就沒了 */
-export const TIPS = {
-  carriage: { name: '順風馬車', line: '這一趟去哪裡都免費，起霧也能走', when: 'go' },
-  early: { name: '早市暗號', line: '進貨不用跟別人分，也不用付錢', when: 'source' },
-  friend: { name: '老主顧', line: '交貨時少一件也沒關係', when: 'serve' },
-  tongue: { name: '好口才', line: '這次賣貨每件多賺 2 元', when: 'sell' },
-  smith: { name: '燈匠的人情', line: '這次買工具少付 4 元', when: 'shop' },
+/** 咖啡館拿到的一次性絕招 */
+export const SKILLS = {
+  dash: { name: '順風', line: '快跑 6 秒' },
+  spice: { name: '胡椒粉', line: '讓領先的人打噴嚏，停 3 秒' },
+  lucky: { name: '好運', line: '下一張單多 1 盞燈' },
 };
-export const TIP_IDS = Object.keys(TIPS);
+export const SKILL_IDS = Object.keys(SKILLS);
 
 export const SKIES = {
-  clear: { name: '晴天', line: '海面很亮，是做生意的好天氣。' },
-  fog: { name: '起霧', line: '渡輪停駛，過海只能繞橋。' },
-  fleet: { name: '船隊進港', line: '四個產地的貨都堆滿了。' },
-  rain: { name: '下雨', line: '每多走一站，車錢多 1 元。' },
-  feast: { name: '慶典', line: '每位客人多付 3 元。' },
-  craze: { name: '搶購', line: '有一樣貨今天特別值錢。' },
+  clear: { name: '晴天', line: '' },
+  fog: { name: '起霧', line: '渡輪開得慢' },
+  fleet: { name: '船隊進港', line: '貨補得更快' },
+  rain: { name: '下雨', line: '大家都跑得慢' },
+  feast: { name: '慶典', line: '客人付兩倍的錢' },
+  craze: { name: '搶購', line: '' },
 };
 export const SKY_IDS = Object.keys(SKIES);
 
-/** 每晚拍賣的老燈，早上就會公布 */
+/** 每晚拍賣的老燈 */
 export const LOTS = {
-  old: { name: '海軍老燈', line: '點亮 1 盞燈', lamps: 1 },
-  gift: { name: '蘇丹的茶燈', line: '點亮 1 盞燈，再拿一張人情', lamps: 1, tip: true },
-  twin: { name: '雙子琉璃燈', line: '一次點亮 2 盞燈', lamps: 2 },
+  old: { name: '海軍老燈', lamps: 3 },
+  gift: { name: '蘇丹的茶燈', lamps: 3, tip: true },
+  twin: { name: '雙子琉璃燈', lamps: 6 },
 };
 
 export const MODES = {
-  classic: { name: '經典', line: '先點亮 10 盞燈', sub: '大約 15 分鐘', goal: 10, sky: 0.5 },
-  blitz: { name: '快打', line: '先點亮 6 盞燈', sub: '大約 8 分鐘，開局本錢比較多', goal: 6, sky: 0.5, coins: 8 },
-  feast: { name: '慶典週', line: '天天有大事，客人也更多', sub: '先點亮 12 盞燈', goal: 12, sky: 1, guests: 4 },
+  blitz: { name: '快打', days: 1, sky: 0 },
+  classic: { name: '經典', days: 3, sky: 0.6 },
+  feast: { name: '慶典週', days: 5, sky: 1 },
 };
 export const MODE_IDS = Object.keys(MODES);
-export const BEATS = ['早上', '中午', '傍晚'];
-export const CART = 6, START_COINS = 5, STOCK_MAX = 9, TIP_MAX = 3;
+/** 節奏與數值。速度是每秒走多遠，時間都是秒。 */
+export const T = {
+  ready: 4, day: 75, bid: 14, show: 9.5, speed: 7, ferry: 8.5, load: 0.55, sell: 0.7, sip: 1, gold: 22, combo: 20,
+  dash: 6, freeze: 3, safe: 5, rob: 9, reach: 7, cart: 5, coins: 4, stock: 7, wait: 42, cafe: 10,
+};
 
 /** 客人就站在地圖上，外型用鎮民 */
 export const LOOKS = { fez: '艾敏', baker: '哈桑', flower: '萊拉', sailor: '凱末', singer: '賽琳', weaver: '穆拉', student: '奧爾罕', granny: '法特瑪', simit: '小傑姆', oud: '塔里克', traveler: '亨利', fisher: '尤努斯' };
 export const LOOK_IDS = Object.keys(LOOKS);
 /** 每位玩家的店與車的代表色 */
 export const COLORS = ['#ff8a3c', '#2fb8c8', '#e8486c', '#8c6cf0', '#5cb85c', '#f0c030'];
-
-/** 每段演出要留的時間（毫秒） */
-export const MS = { day: 4300, deeds: 3600, serve: 1500, swap: 1200, sunset: 3000, auction: 8200, end: 5200 };
-export const eventMs = (e) => e.t === 'walk' ? 2300 + 1450 * Math.max(1, ...e.list.map((l) => l.path.length - 1)) : (MS[e.t] ?? 0) + (e.t === 'deeds' ? e.list.filter((d) => d.k === 'serve' || d.k === 'buy').length * MS.serve : 0);

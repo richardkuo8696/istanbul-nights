@@ -10,14 +10,14 @@ import * as snd from './audio.js';
 import { sfx, say } from './audio.js';
 import { LocalSession, HostSession, GuestSession, newCode, validCode, savedRoom, claimTab } from './net.js';
 import { Calls } from './rtc.js';
-import { EMOTES, PACES } from './room.js';
-import { lacking, total } from './engine.js';
-import { GOODS, GOOD_IDS, PLACES, PLACE_IDS, TOOLS, TOOL_IDS, TIPS, SKIES, LOTS, MODES, MODE_IDS, BEATS, LOOKS, LOOK_IDS, COLORS, MAX, STOCK_MAX } from './data.js';
+import { EMOTES } from './room.js';
+import { advance, capacity, lacking, toolPrice, total, victim } from './engine.js';
+import { GOODS, GOOD_IDS, PLACES, PLACE_IDS, TOOLS, TOOL_IDS, SKILLS, SKIES, LOTS, MODES, MODE_IDS, LOOKS, LOOK_IDS, COLORS, MAX, T } from './data.js';
 
 const $ = (s) => document.querySelector(s);
 const ui = $('#ui');
 const world = new World($('#view'));
-const S = { screen: 'home', ses: null, lobby: null, view: null, shown: null, queue: [], busy: false, sel: null, draft: null, bid: 0, calls: null, peerId: null, streams: new Map(), peers: [], off: [], left: null, status: '', bids: null };
+const S = { screen: 'home', ses: null, lobby: null, view: null, shown: null, queue: [], busy: false, sent: false, bid: 0, tapped: null, calls: null, peerId: null, streams: new Map(), peers: [], off: [], left: null, status: '', bids: null };
 window.__ist = { S, world }; // 開發與測試用
 let rush = false;
 const wait = (ms) => (rush ? Promise.resolve() : new Promise((r) => setTimeout(r, ms)));
@@ -34,13 +34,15 @@ const buzz = (p) => { if (store.buzz && touch) navigator.vibrate?.(p); };
 // 玩的時候螢幕不要自己關掉
 let lock = null;
 async function stayAwake() { const want = S.screen !== 'home' && !document.hidden; if (want && !lock) { try { lock = await navigator.wakeLock?.request('screen') ?? null; lock?.addEventListener('release', () => { lock = null; }); } catch { lock = null; } } else if (!want && lock) { lock.release(); lock = null; } }
-document.addEventListener('visibilitychange', stayAwake);
+document.addEventListener('visibilitychange', () => { stayAwake(); halt(); });
+/** 自己玩的時候，打開選單或切到別的程式就暫停 */
+function halt() { S.paused = !!S.ses?.pause && (document.hidden || !!modalKey); S.ses?.pause?.(S.paused); }
 const fullscreen = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); };
 for (const k of ['pins', 'tags', 'top', 'sheet', 'toasts', 'title', 'fade', 'modal']) { L[k] = h(`div.${k}`); ui.append(L[k]); }
 L.toasts.setAttribute('role', 'status');
 let modalKey = null;
-function openModal(key, ...kids) { modalKey = key; L.modal.replaceChildren(h('div.back', { onclick: closeModal }), h('div.card', { role: 'dialog', 'aria-modal': 'true' }, rnd('x', '關閉', closeModal, 'close'), ...kids)); L.modal.classList.add('on'); }
-function closeModal() { if (!modalKey) return; modalKey = null; L.modal.classList.remove('on'); sfx.back(); }
+function openModal(key, ...kids) { modalKey = key; L.modal.replaceChildren(h('div.back', { onclick: closeModal }), h('div.card', { role: 'dialog', 'aria-modal': 'true' }, rnd('x', '關閉', closeModal, 'close'), ...kids)); L.modal.classList.add('on'); halt(); }
+function closeModal() { if (!modalKey) return; modalKey = null; L.modal.classList.remove('on'); halt(); sfx.back(); }
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
 function toast(kids, { color = null, ms = 3000 } = {}) { const t = h('div.toast', kids); if (color) t.style.setProperty('--c', color); L.toasts.append(t); while (L.toasts.children.length > 4) L.toasts.firstChild.remove(); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, ms); }
@@ -68,8 +70,9 @@ function frameInset() {
   requestAnimationFrame(() => {
     const land = landscape(), r = L.sheet.getBoundingClientRect(), up = S.screen === 'home' ? 0 : L.top.getBoundingClientRect().height;
     if (S.screen === 'home') { world.inset.top = 0; world.inset.bottom = 0; world.inset.right = land ? r.width * 0.6 : 0; return; }
-    world.inset.right = land && !L.sheet.classList.contains('gone') ? r.width + 12 : 0;
-    world.inset.bottom = land || L.sheet.classList.contains('gone') ? 0 : r.height;
+    const gone = L.sheet.classList.contains('gone'), hud = L.sheet.classList.contains('hud');
+    world.inset.right = land && !gone && !hud ? r.width + 12 : 0;
+    world.inset.bottom = gone || (land && !hud) ? 0 : land ? L.sheet.querySelector('.dock').getBoundingClientRect().height + 14 : r.height;
     world.inset.top = land ? 56 : up;
   });
 }
@@ -79,7 +82,7 @@ addEventListener('resize', () => { for (const p of pins) p.w = 0; if (wasSmall !
 const profile = () => ({ name: store.name, look: store.look });
 function begin(make) {
   snd.wake(); sfx.go();
-  S.queue = []; S.view = S.shown = S.lobby = null; S.status = ''; litBy = [];
+  S.queue = []; S.run = (S.run ?? 0) + 1; S.busy = false; S.view = S.shown = S.lobby = null; S.status = ''; litBy = [];
   world.clearLamps();
   S.ses?.close();
   S.ses = make({ profile: profile(), onMsg, onStatus, onPeer });
@@ -153,14 +156,12 @@ setInterval(() => {
 function onMsg(m) {
   if (m.k === 'lobby') {
     S.lobby = m; setPeers(m.members.map((x) => (x.on ? x.peer : null)), m.set.together);
-    if (!m.playing) { S.view = S.shown = null; S.queue = []; if (S.screen !== 'lobby') fade(showLobby); else renderLobby(); }
+    if (!m.playing) { S.view = S.shown = null; S.queue = []; S.run = (S.run ?? 0) + 1; S.busy = false; if (S.screen !== 'lobby') fade(showLobby); else renderLobby(); }
   } else if (m.k === 'game') {
     setPeers(m.peers, S.lobby?.set.together); S.off = m.off;
-    S.deadline = m.left === null ? null : Date.now() + m.left;
-    S.queue.push(m); pump();
+    onGame(m);
   } else if (m.k === 'sig') S.calls?.signalIn(m.from, m.d);
   else if (m.k === 'emote') emote(m.seat, m.e);
-  else if (m.k === 'shrug') { const v = S.shown; if (v?.players[v.you].offer) toast([face(m.seat), h('span', `${v.players[m.seat].name}搖搖頭，不想換`)]); }
   else if (m.k === 'bye') onStatus(m.why);
 }
 function setPeers(list, together) { S.peers = list; S.together = together; if (together && (S.calls?.mic || S.calls?.cam)) { if (S.calls.mic) toggle('audio'); if (S.calls.cam) toggle('video'); } S.calls?.roster(together ? [] : list.filter(Boolean)); }
@@ -183,19 +184,18 @@ function wardrobe() {
 function more() {
   const m = S.lobby, host = m.you === 0; modalKey ?? sfx.tap();
   openModal('more', h('h2', '房間'),
-    h('div.row', icon('clock'), h('span', '思考時間'), h('div.seg', Object.entries(PACES).map(([k, p]) => h('button', { 'aria-pressed': m.set.pace === k, disabled: !host, onclick: () => { sfx.tap(); S.ses.configure({ pace: k }); } }, p.name)))),
     h('label.row', icon('micoff'), h('span', '大家坐在一起，不用通話'), h('input', { type: 'checkbox', role: 'switch', checked: m.set.together, disabled: !host, onchange: (e) => { sfx.tap(); S.ses.configure({ together: e.target.checked }); } })));
 }
 function renderLobby() {
   const m = S.lobby; if (!m || S.screen !== 'lobby') return;
   const host = m.you === 0, solo = !m.code;
-  world.setPeople(m.members.map((x, i) => ({ key: `${x.look}${i}`, look: x.look, lamps: Math.min(12, x.stars) })));
+  world.setPeople(m.members.map((x, i) => ({ key: `${x.look}${i}`, look: x.look, lamps: Math.min(9, x.stars) })));
   renderTop(); makeTags(m.members.map((x, i) => i));
   const set = (o) => { sfx.tap(); S.ses.configure(o); }, count = m.size;
   if (modalKey === 'more') more();
   setSheet('lobby',
     !solo && h('div.room', h('b', m.code), btn('users', '邀請', showQr, 'small main')),
-    h('div.modes', MODE_IDS.map((k) => h('button.mode', { 'aria-pressed': m.set.mode === k, disabled: !host, onclick: () => set({ mode: k }) }, h('b', MODES[k].name), h('span.lp', icon('lamp'), MODES[k].goal)))),
+    h('div.modes', MODE_IDS.map((k) => h('button.mode', { 'aria-pressed': m.set.mode === k, disabled: !host, onclick: () => set({ mode: k }) }, h('b', MODES[k].name), h('span.lp', icon('clear'), `${MODES[k].days} 天`)))),
     h('div.opts', h('button.myface', { 'aria-label': '換造型', onclick: wardrobe }, img(m.members[m.you].look)),
       h('div.stepper', h('button', { 'aria-label': '減少人數', disabled: !host || count <= Math.max(2, m.members.length), onclick: () => set({ size: count - 1 }) }, icon('minus')), h('b', icon('users'), count), h('button', { 'aria-label': '增加人數', disabled: !host || count >= MAX, onclick: () => set({ size: count + 1 }) }, icon('plus'))),
       !solo && rnd('tune', '更多', more)),
@@ -218,11 +218,13 @@ function renderTop(force = false) {
   for (const [k, on] of [['mic', S.calls?.mic], ['cam', S.calls?.cam]]) paintCall(k, on);
   const day = L.top.querySelector('.day');
   if (inGame) {
-    const beat = v.phase === 'bid' || v.phase === 'end' ? 3 : v.beat;
-    day.replaceChildren(...[h('span.beats', ['dawn', 'noon', 'dusk', 'night'].map((k, i) => { const e = icon(k); e.classList.toggle('on', i === beat); e.classList.toggle('past', i < beat); return e; })), v.sky !== 'clear' && h('button.sky', { onclick: () => toast([icon(v.sky), h('span', SKIES[v.sky].line)]) }, icon(v.sky))].filter(Boolean));
-    list.forEach((p, i) => { const el = L.top.querySelectorAll('.p')[i]; el.querySelector('.s').replaceChildren(icon('lamp'), h('b', p.lamps)); el.classList.toggle('done', p.done && ['plan', 'act', 'bid'].includes(v.phase) && !S.busy); el.classList.toggle('off', !!S.off[i] && i < (S.lobby?.members.length ?? 0)); el.style.setProperty('--full', `${Math.min(1, p.lamps / v.goal) * 100}%`); });
+    if (!day.firstChild) day.append(h('b.clock'), h('button.sky', { onclick: () => S.shown && toast([icon(S.shown.sky), h('span', skyLine(S.shown))]) }));
+    const sky = day.lastChild, on = v.sky !== 'clear' && v.phase !== 'end'; sky.hidden = !on; if (on && sky.dataset.k !== v.sky) { sky.dataset.k = v.sky; sky.replaceChildren(icon(v.sky)); }
+    const top = Math.max(...list.map((p) => p.lamps)), els = L.top.querySelectorAll('.p');
+    list.forEach((p, i) => { const el = els[i], k = `${p.lamps}`, s = el.querySelector('.s'); if (s.dataset.k !== k) { if (s.dataset.k !== undefined) { s.classList.remove('bump'); void s.offsetWidth; s.classList.add('bump'); } s.dataset.k = k; s.replaceChildren(icon('lamp'), h('b', p.lamps)); } el.classList.toggle('lead', top > 0 && p.lamps === top); el.classList.toggle('done', v.phase === 'bid' && p.done); el.classList.toggle('off', !!S.off[i] && i < (S.lobby?.members.length ?? 0)); });
   } else day.replaceChildren();
 }
+const skyLine = (v) => (v.sky === 'craze' ? `${GOODS[v.hot].name}漲價` : SKIES[v.sky].line);
 function paintCall(k, on) { const b = L.top.querySelector(`.${k}`); if (!b) return; b.classList.toggle('on', !!on); b.firstChild.innerHTML = svg(on ? k : `${k}off`); b.setAttribute('aria-pressed', !!on); }
 function emotes() { openModal('emo', h('div.emos', EMOTES.map((e) => h('button', { onclick: () => { S.ses.emote(e); modalKey = null; L.modal.classList.remove('on'); } }, e)))); }
 function person(i) {
@@ -231,266 +233,200 @@ function person(i) {
   if (!p && !m) return;
   const host = S.lobby?.you === 0 && !v && i > 0;
   openModal('person', h('div.who', face(i, true, 'xl'), h('h2', p?.name ?? m.name)),
-    p && h('div.nums', h('span', icon('lamp'), h('b', `${p.lamps} / ${v.goal}`)), h('span', icon('coin'), h('b', p.coins)), h('span', icon('map'), h('b', PLACES[p.at].name))),
+    p && h('div.nums', h('span', icon('lamp'), h('b', p.lamps)), h('span', icon('coin'), h('b', p.coins))),
     p && h('div.goods', total(p.goods) ? GOOD_IDS.flatMap((g) => Array(p.goods[g]).fill(0).map(() => img(g, '', GOODS[g].name))) : h('p.dim', '推車是空的')),
     p?.tools.length ? h('div.tools', p.tools.map((t) => h('div.tool', img(t), h('b', TOOLS[t].name)))) : null,
     host && btn('exit', '請他離開', () => { S.ses.kick(i); closeModal(); }, 'ghost'));
   bindVideos();
 }
 
-// ══ 遊戲：演出一段一段播 ══
-let litBy = [];
-async function pump() {
-  if (S.busy) return;
-  S.busy = true;
-  while (S.queue.length) {
-    const m = S.queue.shift(); rush = S.queue.length > 1 || document.hidden;
-    S.view = m.view;
-    const fresh = !S.shown || S.screen !== 'game';
-    try {
-      if (fresh) { await enterGame(m); if (m.events.some((e) => e.t === 'day')) for (const e of m.events) await play(e, m.view); }
-      else for (const e of m.events) await play(e, m.view);
-    } catch (e) { console.error(e); }
-    if (!S.ses) break;
-    const step = S.shown?.step !== m.view.step || fresh;
-    S.shown = m.view;
-    settle(m.view, step);
-  }
-  S.busy = false; renderTop(); if (S.screen === 'game') renderSheet();
+// ══ 遊戲：即時的一天 ══
+let litBy = [], youMark = null;
+const me = () => S.shown?.players[S.shown.you];
+const open = () => S.shown?.phase === 'run';
+/** 房主送來最新狀態。白天直接套用；日出、拍賣、結局要演的排隊一段一段演。 */
+function onGame(m) {
+  const v = m.view, first = S.screen !== 'game';
+  S.view = v;
+  if (first) { S.shown = v; S.queue = []; jobs(() => enter(v)); return; }
+  const was = S.shown; S.shown = v;
+  if (was.phase !== v.phase) { S.sent = false; S.bid = 0; S.tapped = null; }
+  for (const e of m.events) { if (SCENES[e.t]) jobs(() => SCENES[e.t](e, v)); else FX[e.t]?.(e, v, was); }
+  if (['run', 'ready'].includes(v.phase) && world.stage === 'town') world.setTown(v, { keep: true });
+  refresh();
 }
-async function enterGame(m) {
-  S.screen = 'game'; document.body.dataset.screen = 'game'; closeModal(); stayAwake();
-  await fade(() => { const v = m.view; world.gen++; world.dropLot(); S.shown = v; world.setTown(v); world.showMap(true); mood(v, true); hideSheet(); renderTop(true); makePins(); syncLamps(v); });
+async function jobs(fn) {
+  S.queue.push(fn); if (S.busy) return;
+  S.busy = true; const run = S.run ?? 0;
+  while (S.queue.length && run === (S.run ?? 0)) { rush = document.hidden; try { await S.queue.shift()(); } catch (e) { console.error(e); } }
+  if (run !== (S.run ?? 0)) return;
+  S.busy = false; if (S.screen === 'game') refresh(true);
 }
-function hideSheet() { L.sheet.classList.add('gone'); frameInset(); }
-function mood(v, snap = false) { const night = v.phase === 'bid' || v.phase === 'end'; world.weather = v.sky; world.setMood(night ? 'night' : v.beat === 2 ? 'dusk' : v.sky === 'fog' ? 'fog' : v.sky === 'rain' ? 'rain' : v.beat === 0 ? 'dawn' : 'day', snap); }
-function syncLamps(v) { v.players.forEach((p, i) => { litBy[i] ??= 0; while (litBy[i] < p.lamps) { world.lightLamp(i, PLACE_IDS[(litBy[i] * 3 + i) % 8], true); litBy[i]++; } }); }
-function plazaPeople(v, lamps = v.players.map((p) => p.lamps)) { world.setPeople(v.players.map((p, i) => ({ key: `g${i}${p.look}`, look: p.look, lamps: lamps[i] }))); }
-/** 演出結束後，把場景擺到這個階段該有的樣子 */
-function settle(v, step) {
-  syncLamps(v); mood(v);
-  if (step) { if (modalKey === 'swap') closeModal(); S.sel = null; S.draft = null; S.bid = 0; S.bids = null; S.swap = null; S.sent = false; }
-  if (v.phase === 'plan') { world.setTown(v); if (world.view !== 'map') world.showMap(); makeTags([]); snd.setSong('plaza'); snd.setAir('sea'); } else if (v.phase === 'act') { world.setTown(v); world.showPlace(v.players[v.you].at); makeTags(v.players.map((_, i) => i).filter((i) => v.players[i].at === v.players[v.you].at), true); snd.setAir(v.players[v.you].at); } else {
-    if (world.stage !== 'plaza') world.showPlaza(); plazaPeople(v); makeTags(v.players.map((_, i) => i)); snd.setAir('plaza');
-    if (v.phase === 'bid') { if (!world.lotG) world.raiseLot(v.lot); snd.setSong('vote'); }
-  }
-  if (step && v.waiting.includes(v.you)) { sfx.turn(); buzz(18); }
+async function enter(v) {
+  S.screen = 'game'; document.body.dataset.screen = 'game'; closeModal(); stayAwake(); world.gen++; world.dropLot(); litBy = [];
+  await fade(() => { renderTop(true); makePins(); syncLamps(v); if (['run', 'ready'].includes(v.phase)) toCity(v); else toPlaza(v); });
+  if (v.phase === 'ready') await SCENES.day({ day: v.day, sky: v.sky }, v, true);
 }
-const P = {
-  async day(e, v) {
-    if (world.stage !== 'town') await fade(() => { world.dropLot(); world.setTown(v); world.showMap(true); mood(v, true); makeTags([]); }); else { world.setTown(v); world.showMap(); mood(v); }
-    hideSheet(); snd.setSong('plaza'); snd.setAir('sea'); S.shown = v; renderTop();
-    if (e.sky === 'fleet') world.fireworks(3, wait, sfx.firework); if (e.sky === 'feast') world.fireworks(5, wait, sfx.firework);
-    sfx.day();
-    const quiet = e.sky === 'clear', line = quiet ? '' : e.sky === 'craze' ? `${GOODS[e.hot].name}漲價` : SKIES[e.sky].line;
-    title(`第 ${e.day} 天`, line, { ms: quiet ? 1700 : 2800 });
-    say(`第${e.day}天。${line}`);
-    await wait(quiet ? 1900 : 3000); return;
+function toCity(v) { world.dropLot(); world.zoom = 1; world.setTown(v); world.showChase(true); mood(v, true); makeTags([]); snd.setSong('plaza'); snd.setAir('sea'); S.hud = null; }
+function toPlaza(v) { plazaPeople(v); world.showPlaza(); world.setMood('night', true); makeTags(v.players.map((_, i) => i)); snd.setSong('vote'); snd.setAir('plaza'); if (v.phase === 'bid') world.raiseLot(v.lot); }
+function hideSheet() { S.hud = null; L.sheet.classList.add('gone'); frameInset(); }
+/** 天色跟著時間走：早上、白天、黃昏 */
+function mood(v, snap = false) { world.weather = v.sky; const k = v.phase === 'ready' ? 1 : v.left / T.day; world.setMood(k < 0.34 ? 'dusk' : v.sky === 'fog' ? 'fog' : v.sky === 'rain' ? 'rain' : k > 0.8 ? 'dawn' : 'day', snap); }
+function glow(i, n, at, quiet) { litBy[i] = (litBy[i] ?? 0) + n; for (let k = 0; k < n; k++) world.lightLamp(i, at, quiet); }
+function syncLamps(v) { v.players.forEach((p, i) => { const n = p.lamps - (litBy[i] ?? 0); if (n > 0) for (let k = 0; k < n; k++) glow(i, 1, PLACE_IDS[(k * 3 + i) % 8], true); }); }
+function plazaPeople(v, lamps = v.players.map((p) => p.lamps)) { world.setPeople(v.players.map((p, i) => ({ key: `g${i}${p.look}`, look: p.look, lamps: Math.min(12, Math.ceil(lamps[i] / 3)) }))); }
+const pop = (i, kids, cls = '') => float(world.head(i), kids, cls);
+
+/** 白天發生的事，馬上演 */
+const FX = {
+  open() { sfx.day(); buzz(40); title('開市', '', { ms: 1000 }); },
+  take(e, v) { world.toss(e.good, world.spot(e.at, 2.6, 0.5, -1.9), world.cartAt(e.i), 1); if (e.i === v.you) { sfx.take(); buzz(8); } },
+  sell(e, v) {
+    for (const g of GOOD_IDS) for (let n = 0; n < e.goods[g]; n++) world.toss(g, world.cartAt(e.i), world.spot(e.at, 0, 1.4, -2.6), 1);
+    if (e.i !== v.you) return; sfx.coins(); buzz(20); pop(e.i, [icon('coin'), `+${e.coins}`]);
   },
-  async walk(e, v) {
-    hideSheet(); makeTags([]); world.mark(null); sfx.go();
-    await world.walk(e.list, v.you, wait, (c) => sfx[c]?.());
-if (e.cats.includes(v.you)) { sfx.meow(); toast([icon('cat', 'catty'), h('b', '+2'), icon('coin')]); }
+  serve(e, v, was) {
+    const mine = e.i === v.you, to = e.id ? world.spot(e.at, 3.1, 1, -0.5) : world.spot(e.at, 0, 1.4, -2.8);
+    for (const g of GOOD_IDS) for (let n = 0; n < e.want[g]; n++) world.toss(g, world.cartAt(e.i), to, 1);
+    if (e.id) world.guests.get(e.id)?.folk.play('cheer');
+    world.act(e.i, 'cheer'); glow(e.i, Math.min(3, e.lamps), e.at, !mine); litBy[e.i] += Math.max(0, e.lamps - 3);
+    if (mine) { sfx.lamp(); buzz([30, 40, 60]); world.shake = 0.12 * Math.min(3, e.lamps); pop(e.i, [icon('lamp'), `+${e.lamps}`], 'big'); if (e.combo > 1) title(`連送 ${e.combo} 單`, '', { ms: 1100, cls: 'lit small' }); return; }
+    sfx.other(); toast([face(e.i), h('b', `+${e.lamps}`), icon('lamp')], { color: COLORS[e.i], ms: 2000 });
+    // 正要送過去的單被別人搶先
+    const p = was.players[was.you]; if (goal(p) === e.at && !lacking(p.goods, e.want)) { sfx.sad(); buzz([60, 30, 60]); world.act(v.you, 'sad'); pop(v.you, ['被搶先了'], 'bad'); }
   },
-  async swap(e, v) {
-    const here = e.at === v.players[v.you].at; const mine = [e.a, e.b].includes(v.you);
-    if (here) { sfx.swap(); const one = (k, a, b) => world.toss(k === 'coins' ? 'coin' : k, world.cartAt(a), world.cartAt(b), k === 'coins' ? 3 : 1, wait); one(e.give, e.a, e.b); one(e.get, e.b, e.a); world.act(e.a, 'cheer'); world.act(e.b, 'cheer'); await wait(900); }
-    if (here || mine) toast([face(e.a), what(e.give), icon('swap'), what(e.get), face(e.b)]);
+  buy(e, v) { const mine = e.i === v.you; glow(e.i, e.lamps, e.at, !mine); if (mine) { sfx.tool(); buzz(40); pop(e.i, [icon('lamp'), `+${e.lamps}`], 'big'); toast([img(e.tool), h('span', TOOLS[e.tool].line)]); } else toast([face(e.i), img(e.tool), h('b', `+${e.lamps}`), icon('lamp')], { color: COLORS[e.i], ms: 2000 }); },
+  rob(e, v) {
+    world.toss(e.good, world.cartAt(e.j), world.cartAt(e.i), 1); world.act(e.i, 'grab'); world.act(e.j, 'shock');
+    if (e.i === v.you) { sfx.swap(); buzz([20, 30, 20]); pop(e.i, [img(e.good), '到手'], 'big'); }
+    if (e.j === v.you) { sfx.sad(); buzz([80, 40, 80]); world.shake = 0.4; pop(e.j, [img(e.good), '被搶了'], 'bad'); toast([face(e.i), h('span', `${nameOf(e.i)}順走你的`), img(e.good)], { color: COLORS[e.i] }); }
   },
-  async deeds(e, v) {
-    hideSheet(); makeTags([]);
-    const at = S.shown.players[v.you].at, me = v.you, near = e.list.filter((d) => d.at === at), far = e.list.filter((d) => d.at !== at);
-    const small = near.filter((d) => !['serve', 'buy'].includes(d.k)), big = near.filter((d) => ['serve', 'buy'].includes(d.k));
-    const gold = (i, n, plus = true) => { if (i === me) float(world.head(i), [icon('coin'), `${plus ? '+' : '−'}${n}`]); };
-    for (const d of big) {
-      const mine = d.i === me, c = COLORS[d.i];
-      if (d.k === 'serve') {
-        const to = d.id ? world.spot(at, 3.1, 1, -0.5) : world.spot(at, 0, 1.4, -2.8);
-        const goods = GOOD_IDS.flatMap((g) => Array(d.want[g]).fill(g)).slice(0, 4);
-        for (const g of goods) { world.toss(g, world.cartAt(d.i), to, 1); sfx.take(); await wait(170); }
-        await wait(450); world.guestAt(at)?.folk.play('cheer');
-      } else { sfx.tool(); await wait(300); }
-      const n = d.lamps ?? 1;
-      if (mine) { world.close = me; title(`點亮 ${n} 盞燈`, d.k === 'serve' ? '' : TOOLS[d.tool].line, { ms: 1900, cls: 'lit' }); say(`點亮${n}盞燈`); } else toast(lit(d), { color: c });
-      world.act(d.i, 'cheer');
-      for (let k = 0; k < n; k++) { if (mine) { sfx.lamp(); buzz([30, 40, 60]); } else sfx.other(); world.lightLamp(d.i, at); litBy[d.i] = (litBy[d.i] ?? 0) + 1; await wait(330); }
-      if (d.late?.includes(me)) { sfx.sad(); world.act(me, 'sad'); toast([h('span', '客人被搶走了'), h('b', '+1'), icon('coin')]); }
-      await wait(mine ? 900 : 350); world.close = null;
-    }
-    await Promise.all(small.map(async (d, k) => {
-      await wait(k * 160);
-      if (d.k === 'take') { if (d.i === me) sfx.take(); if (d.n) await world.toss(d.good, world.spot(at, 2.6, 0.5, -1.9), world.cartAt(d.i), Math.min(6, d.n), wait); } else if (d.k === 'sell') { for (const g of GOOD_IDS) if (d.goods[g]) await world.toss(g, world.cartAt(d.i), world.spot(at, 0, 1.4, -2.6), Math.min(4, d.goods[g]), wait); if (d.i === me) { sfx.coins(); gold(me, d.coins); } world.toss('coin', world.spot(at, 0, 1.4, -2.6), world.cartAt(d.i), Math.min(5, Math.ceil(d.coins / 4)), wait); } else if (d.k === 'tip') { if (d.i === me) { sfx.tip(); } }
-    }));
-    for (const d of far) if (d.k === 'serve' || d.k === 'buy') { litBy[d.i] = (litBy[d.i] ?? 0) + (d.lamps ?? 1); for (let k = 0; k < (d.lamps ?? 1); k++) world.lightLamp(d.i, d.at, true); sfx.other(); toast(lit(d), { color: COLORS[d.i] }); await wait(260); }
-    S.shown = { ...v, phase: 'act', players: v.players.map((p, i) => ({ ...p, at: S.shown.players[i].at })) }; renderTop();
-    world.setTown(v, { keep: true });
-    await wait(1100);
+  sip(e, v) { if (e.i === v.you) { sfx.tip(); buzz(20); toast([icon(e.k), h('span', SKILLS[e.k].line)]); } },
+  skill(e, v) {
+    if (e.k === 'dash') world.act(e.i, 'hop');
+    if (e.k === 'spice') { world.act(e.j, 'shiver'); world.fx.burst(world.walkerAt(e.j, 1.6), { n: 40, color: ['#e8543c', '#ffb83d', '#8c4a2c'], speed: 2.4, size: 0.3, life: 1.6 }); if (e.j === v.you) { sfx.sad(); buzz(120); pop(e.j, ['哈啾！'], 'bad'); } else if (e.i === v.you) { sfx.offer(); pop(e.j, ['哈啾！'], 'big'); } }
+    if (e.i === v.you && e.k !== 'spice') { sfx.go(); buzz(20); pop(e.i, [icon(e.k)], 'big'); }
+  },
+  gold(e) { sfx.turn(); sfx.firework(); buzz([30, 50, 30]); world.fx.burst(world.spot(e.at, 3, 3, 0), { n: 60, color: ['#ffd27a', '#fff0c8'], speed: 4, size: 0.4, life: 1.6 }); title('大單來了', '', { ms: 1500, cls: 'lit' }); },
+};
+/** 要停下來演的橋段 */
+const SCENES = {
+  async day(e, v, here = false) {
+    if (!here && world.stage !== 'town') await fade(() => toCity(v));
+    renderTop(); refresh(true);
+    title(v.days > 1 ? `第 ${e.day} 天` : '千燈市集', e.sky === 'clear' ? '' : skyLine(v), { ms: 2300 }); say(`第${e.day}天`);
+    if (e.sky === 'feast' || e.sky === 'fleet') world.fireworks(3, wait, sfx.firework);
+    await wait(500);
   },
   async sunset(e, v) {
-    hideSheet();
-    await fade(() => { plazaPeople(v); world.showPlaza(); mood(v, true); makeTags(v.players.map((_, i) => i)); });
-    S.shown = v; renderTop(); snd.setSong('vote'); snd.setAir('plaza'); sfx.sunset();
-    title('夜市拍賣', '', { ms: 2100 }); say(`夜市拍賣，${LOTS[e.lot].name}`);
-    world.raiseLot(e.lot); await wait(2300);
+    hideSheet(); sfx.sunset(); buzz(60); title('收攤', '', { ms: 1200 }); await wait(1000);
+    await fade(() => { syncLamps(v); toPlaza(v); }); renderTop(); title('夜市拍賣', '', { ms: 1300 }); say('夜市拍賣'); await wait(300);
   },
   async auction(e, v) {
-    hideSheet(); const before = S.shown.players.map((p) => p.lamps);
-    S.bids = {}; const order = e.bids.map((b, i) => i).sort((a, b) => e.bids[a] - e.bids[b]);
-    await wait(500);
-    for (const i of order) { S.bids[i] = e.bids[i]; sfx.bid(); world.act(i, e.bids[i] ? 'raise' : 'sad'); makeTags(v.players.map((_, k) => k)); await wait(560); }
-    if (e.win === null) { sfx.sad(); title('沒有人出價', '', { ms: 1800 }); await world.giveLot(-1, wait); } else {
-      sfx.roll(); await wait(1500); sfx.gavel(); buzz(45); S.won = e.win; makeTags(v.players.map((_, k) => k));
-      title(e.win === v.you ? '你得標了' : `${nameOf(e.win)}得標`, '', { ms: 2000, cls: e.win === v.you ? 'lit' : '' });
-      await world.giveLot(e.win, wait); sfx.lamp();
-      before[e.win] += LOTS[e.lot].lamps; plazaPeople(v, before); litBy[e.win] = (litBy[e.win] ?? 0) + LOTS[e.lot].lamps; for (let k = 0; k < LOTS[e.lot].lamps; k++) world.lightLamp(e.win, 'palace', true);
-      await wait(900);
+    hideSheet(); S.bids = {}; const all = v.players.map((_, k) => k), order = [...all].sort((a, b) => e.bids[a] - e.bids[b]);
+    for (const i of order) { S.bids[i] = e.bids[i]; sfx.bid(); world.act(i, e.bids[i] ? 'raise' : 'sad'); makeTags(all); await wait(380); }
+    if (e.win === null) { sfx.sad(); title('沒有人出價', '', { ms: 1500 }); await world.giveLot(-1, wait); } else {
+      sfx.roll(); await wait(1300); sfx.gavel(); buzz(45); S.won = e.win; makeTags(all);
+      title(e.win === v.you ? '你得標了' : `${nameOf(e.win)}得標`, '', { ms: 1700, cls: e.win === v.you ? 'lit' : '' });
+      await world.giveLot(e.win, wait); sfx.lamp(); syncLamps(v); plazaPeople(v); renderTop();
     }
     S.won = null; S.bids = null;
   },
   async end(e, v) {
-    S.shown = v; renderTop(); makeTags([]); hideSheet(); plazaPeople(v);
-    const w = e.rank[0]; buzz([40, 60, 40, 60, 120]); snd.setSong('plaza'); sfx.win();
-    title(w === v.you ? '你點亮了整座市集' : `${nameOf(w)}點亮了整座市集`, `${v.players[w].lamps} 盞燈`, { ms: 3600, cls: 'lit' }); say(`${v.players[w].name}獲勝`);
+    S.shown = v; renderTop(); makeTags([]); hideSheet(); plazaPeople(v); if (world.stage !== 'plaza') toPlaza(v);
+    const w = e.rank[0]; snd.setSong('plaza'); sfx.win(); buzz([40, 60, 40, 60, 120]);
+    title(w === v.you ? '你贏了' : `${nameOf(w)}贏了`, '', { ms: 3400, cls: 'lit' }); say(`${v.players[w].name}獲勝`);
     world.zoomOn(w); world.act(w, 'cheer', true); world.fireworks(14, (ms) => new Promise((r) => setTimeout(r, ms)), sfx.firework);
-    await wait(3600); world.zoomOn(null);
+    await wait(3400); world.zoomOn(null);
   },
 };
-/** 別人點燈：頭像、工具或客人、加幾盞 */
-const lit = (d) => [face(d.i), d.tool && img(d.tool), h('b', `+${d.lamps ?? 1}`), icon('lamp')];
-const play = (e, v) => P[e.t]?.(e, v);
-const what = (k) => (k === 'coins' ? h('span.w', icon('coin'), '3') : img(k, '', GOODS[k].name));
-function float(p, kids) { if (!p) return; const f = h('div.float', kids); f.style.left = `${p.x}px`; f.style.top = `${p.y}px`; ui.append(f); setTimeout(() => f.remove(), 1600); }
+function float(p, kids, cls = '') { if (!p) return; const f = h('div.float', kids); f.className = `float ${cls}`; f.style.left = `${p.x}px`; f.style.top = `${p.y}px`; ui.append(f); setTimeout(() => f.remove(), 1600); }
 
 // ══ 地圖上的地名牌與頭上的名牌 ══
-function makePins() { pins = PLACE_IDS.map((id) => { const b = h('button.pin', { onclick: () => pick(id) }); b.dataset.at = id; return { id, b }; }); L.pins.replaceChildren(...pins.map((p) => p.b)); }
+function makePins() { pins = PLACE_IDS.map((id) => { const b = h('button.pin', { onpointerdown: (e) => { e.preventDefault(); run(id); }, onclick: (e) => { if (!e.detail) run(id); } }); b.dataset.at = id; return { id, b, key: '' }; }); youMark = h('div.youmark'); L.pins.replaceChildren(youMark, ...pins.map((p) => p.b)); }
 const wantRow = (want, have) => { const left = { ...have }; return h('span.want', GOOD_IDS.flatMap((g) => Array(want[g]).fill(0).map(() => { const ok = have && left[g]-- > 0; const e = img(g, '', GOODS[g].name); return h(`span.g${ok ? '.ok' : ''}`, e, ok && icon('check')); }))); };
 /** 每個地方一個圖示：產地是貨，其他是能做的事 */
 const badge = (id) => PLACES[id].good ? img(PLACES[id].good) : icon({ bazaar: 'coin', lamps: 'smith', palace: 'crown', cafe: 'cup' }[id]);
+const goal = (p) => p.path.at(-1) ?? p.seg?.[1] ?? p.at;
+/** 有變化才重畫，按鈕才不會在手指底下換掉 */
 function paintPins(v) {
-  const me = v.players[v.you];
+  const p = me(), to = S.tapped ?? goal(p);
   for (const pin of pins) {
-    const { id, b } = pin; pin.w = 0;
-    const p = PLACES[id], g = id === 'palace' ? { want: v.palace } : v.guests.find((q) => q.at === id), cost = v.me.goes?.[id];
-    b.replaceChildren(h('span.dot', badge(id)), g ? h(`span.ask${!lacking(me.goods, g.want) ? '.ready' : ''}`, wantRow(g.want, me.goods)) : '');
-    b.classList.toggle('sel', S.sel === id); b.classList.toggle('far', v.phase === 'plan' && cost === undefined); b.disabled = v.phase !== 'plan' || !v.waiting.includes(v.you);
-    b.setAttribute('aria-label', `${p.name}，${p.line}`);
+    const { id, b } = pin, g = id === 'palace' ? { want: v.palace } : v.guests.find((q) => q.at === id), key = JSON.stringify([g?.id, g?.want, g?.gold, g ? GOOD_IDS.map((k) => Math.min(p.goods[k], g.want[k])) : 0, PLACES[id].good ? v.stock[PLACES[id].good] : 0]);
+    if (key !== pin.key) {
+      pin.key = key; pin.w = 0;
+      b.replaceChildren(h('span.dot', badge(id), PLACES[id].good && h('i.n', v.stock[PLACES[id].good])), g ? h(`span.ask${!lacking(p.goods, g.want) ? '.ready' : ''}${g.gold ? '.gold' : ''}`, wantRow(g.want, p.goods), g.max && h('i.bar')) : '');
+      b.setAttribute('aria-label', PLACES[id].name);
+    }
+    pin.guest = g?.max ? g : null; b.classList.toggle('sel', to === id);
   }
 }
-function makeTags(seats, guest = false) {
-  const v = S.shown, src = S.screen === 'lobby' ? S.lobby?.members : v?.players;
+function makeTags(seats) {
+  const src = S.screen === 'lobby' ? S.lobby?.members : S.shown?.players;
   tags = seats.map((i) => {
     const q = src?.[i]; if (!q) return null;
-    const bid = S.bids?.[i], el = h('div.tag', { 'data-face': i }, bid !== undefined ? h('b.offer-n', icon('coin'), `${bid}`) : null, S.screen === 'lobby' ? h('span', i === mySeat() ? '你' : q.name) : null, v?.phase === 'act' && q.done && S.screen === 'game' ? icon('check') : null);
+    const bid = S.bids?.[i], el = h('div.tag', { 'data-face': i }, bid !== undefined ? h('b.offer-n', icon('coin'), `${bid}`) : null, S.screen === 'lobby' ? h('span', i === mySeat() ? '你' : q.name) : null);
     el.style.setProperty('--c', COLORS[i]); if (S.won === i) el.classList.add('won');
     return { el, at: () => world.head(i) };
   }).filter(Boolean);
-  if (guest && v?.here) { const at = v.players[v.you].at, el = h('div.tag.guest', wantRow(v.here.want, v.players[v.you].goods)); tags.push({ el, pad: 92, at: () => { const q = world.guestHead(at); if (q && world.crowd > 2) q.y -= 30; return q; } }); }
   L.tags.replaceChildren(...tags.map((t) => t.el));
 }
 const put = (el, p) => { const on = p && p.z < 1; el.style.display = on ? '' : 'none'; if (on) el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`; };
 let secs = null;
 world.onFrame = () => {
-  const map = world.view === 'map' && S.screen === 'game';
-  L.pins.classList.toggle('on', map && !S.busy); L.tags.classList.toggle('on', !map && world.view !== 'walk');
+  const map = world.view === 'chase' && S.screen === 'game', v = S.shown;
+  L.pins.classList.toggle('on', map); L.tags.classList.toggle('on', !map);
   if (map) {
     // 名牌互相讓開，不會疊在一起
-    const R = innerWidth - world.inset.right, qs = pins.map((p) => { const q = world.pin(p.id); if (!p.w) { p.w = Math.max(...[...p.b.children].map((c) => c.getBoundingClientRect().width)) + 5; p.h = p.b.getBoundingClientRect().height + 4; } return q; });
-    for (let n = 0; n < 7; n++) for (let i = 0; i < qs.length; i++) { const a = qs[i], A = pins[i]; if (a.x > -40 && a.x < R + 40) a.x = clamp(a.x, A.w / 2 + 3, R - A.w / 2 - 3); for (let j = i + 1; j < qs.length; j++) { const b = qs[j], B = pins[j], ox = (A.w + B.w) / 2 - Math.abs(a.x - b.x), ay = a.y + A.h / 2, by = b.y + B.h / 2, oy = (A.h + B.h) / 2 - Math.abs(ay - by); if (ox <= 0 || oy <= 0) continue; if (ox < oy * 1.4) { const d = (ox / 2) * (a.x < b.x ? -1 : 1); a.x += d; b.x -= d; } else { const d = (oy / 2) * (ay < by ? -1 : 1); a.y += d; b.y -= d; } } }
-    const low = innerHeight - (landscape() ? 0 : world.inset.bottom);
-    pins.forEach((p, i) => { const q = qs[i]; if (q.y < low + 30) q.y = Math.min(q.y, low - p.h - 4); put(p.b, q); });
+    const R = innerWidth - world.inset.right, up = world.inset.top + 6, low = innerHeight - Math.max(world.inset.bottom, 8);
+    // 看不到的地方，名牌貼在畫面邊緣，點了一樣會跑過去
+    const qs = pins.map((p) => { const q = world.pin(p.id); if (!p.w) { p.w = Math.max(...[...p.b.children].map((c) => c.getBoundingClientRect().width)) + 5; p.h = p.b.getBoundingClientRect().height + 4; } const x = q.x, y = q.y; q.x = clamp(x, p.w / 2 + 3, R - p.w / 2 - 3); q.y = clamp(y, up, low - p.h); q.edge = Math.abs(q.x - x) > 30 || Math.abs(q.y - y) > 30; return q; });
+    for (let n = 0; n < 14; n++) for (let i = 0; i < qs.length; i++) { const a = qs[i], A = pins[i]; for (let j = i + 1; j < qs.length; j++) { const b = qs[j], B = pins[j], ox = (A.w + B.w) / 2 - Math.abs(a.x - b.x), ay = a.y + A.h / 2, by = b.y + B.h / 2, oy = (A.h + B.h) / 2 - Math.abs(ay - by); if (ox <= 0 || oy <= 0) continue; const side = a.edge || b.edge; if (!side && ox < oy * 1.4) { const d = (ox / 2) * (a.x < b.x ? -1 : 1); a.x += d; b.x -= d; } else { const d = (oy / 2) * (ay < by ? -1 : 1); a.y += d; b.y -= d; } } a.x = clamp(a.x, A.w / 2 + 3, R - A.w / 2 - 3); a.y = clamp(a.y, up, low - A.h); }
+    const y = world.head(v.you); youMark.hidden = !y; if (y) put(youMark, y);
+    pins.forEach((p, i) => { const q = qs[i], g = p.guest; q.z = 0; put(p.b, q); p.b.classList.toggle('edge', q.edge); if (g) { const k = clamp(g.ttl / g.max, 0, 1), el = p.b.querySelector('.bar'); if (el) el.style.transform = `scaleX(${k.toFixed(3)})`; p.b.classList.toggle('late', k < 0.25); } });
   }
   else for (const t of tags) { const q = t.at(); if (q) q.x = clamp(q.x, t.pad ?? 34, innerWidth - world.inset.right - (t.pad ?? 34)); put(t.el, q); }
-  const n = S.deadline && !S.busy && S.screen === 'game' ? Math.max(0, Math.ceil((S.deadline - Date.now()) / 1000)) : null;
-  if (n !== secs) { secs = n; const c = L.sheet.querySelector('.time'); if (c) { c.textContent = n === null ? '' : `${n}`; c.classList.toggle('hurry', n !== null && n <= 10); } if (n !== null && n <= 5 && n > 0 && S.shown?.waiting.includes(S.shown.you)) sfx.tick(); }
+  if (!v || S.screen !== 'game') return;
+  if (['run', 'ready', 'bid'].includes(v.phase)) { const n = Math.max(0, Math.ceil(v.left)); if (n !== secs) { secs = n; const c = L.top.querySelector('.clock'); if (c) { c.textContent = v.phase === 'ready' ? '' : n; c.classList.toggle('hurry', v.phase !== 'ready' && n <= 10); } if (v.phase === 'ready' && n <= 3 && n > 0) { sfx.tick(); title(`${n}`, '', { ms: 800 }); } else if (v.phase !== 'ready' && n <= 5 && n > 0) sfx.tick(); if (n % 5 === 0 && v.phase === 'run') mood(v); } }
+  else if (secs !== null) { secs = null; const c = L.top.querySelector('.clock'); if (c) c.textContent = ''; }
+  if (v.phase === 'run') { const j = victim(v.players, v.you); if (j !== S.prey) { S.prey = j; paintGrab(); } const cd = L.sheet.querySelector('.grab'); if (cd) cd.style.setProperty('--cd', clamp(me().cd / T.rob, 0, 1)); }
+};
+/** 兩次消息之間，自己先往前算，畫面才會順 */
+world.onStep = (dt) => {
+  const v = S.shown; if (!v || S.screen !== 'game' || S.paused) return;
+  if (v.phase !== 'end') v.left = Math.max(0, v.left - dt);
+  if (v.phase === 'run') { for (const p of v.players) advance(p, dt, v.sky); for (const g of v.guests) g.ttl -= dt; }
+  if (world.stage === 'town') world.follow(v.players);
 };
 
-// ══ 下方：你現在要做的事 ══
-function pick(id) { if (S.sent) return; if (world.moved > 12) return; S.sel = S.sel === id ? null : id; S.ride = false; world.mark(S.sel); world.focus(small() ? S.sel : null); sfx.pick(); buzz(10); renderSheet(); }
-world.onTap = () => { if (S.sel && !S.sent && S.shown?.phase === 'plan') pick(S.sel); };
-function send(a) { if (S.sent) return; S.sent = true; sfx.go(); S.ses.act(a); setTimeout(() => { if (S.sent && S.shown?.waiting.includes(S.shown.you) && !S.busy) { S.sent = false; renderSheet(); } }, 6000); renderSheet(); }
-const meRow = (v) => { const p = v.players[v.you], idle = !v.waiting.includes(v.you) || S.sent;
-  return h('div.me', h('span.k', icon('lamp'), h('b', p.lamps), h('small', `/${v.goal}`)), h('span.k', icon('coin'), h('b', p.coins)), h('span.load', GOOD_IDS.filter((g) => p.goods[g]).map((g) => h('span.g', img(g, '', GOODS[g].name), h('b', p.goods[g]))), h('small', `${total(p.goods)}/${v.me.cap}`), icon('cart')), idle ? h('div.spin') : h('span.time')); };
-function renderSheet() {
-  const v = S.shown; if (!v || S.busy || S.screen !== 'game') return;
-  secs = undefined; paintPins(v); renderTop();
-  const mine = v.waiting.includes(v.you) && !S.sent;
-  const body = v.phase === 'end' ? endSheet(v) : !mine ? null : { plan: planSheet, act: actSheet, bid: bidSheet }[v.phase](v);
-  setSheet(`game ${v.phase}${mine || v.phase === 'end' ? '' : ' idle'}`, v.phase !== 'end' && meRow(v), body);
+// ══ 下方：推車、絕招、順手牽羊 ══
+function run(id) { const v = S.shown; if (!v || !['run', 'ready'].includes(v.phase)) return; sfx.pick(); buzz(10); S.tapped = id; clearTimeout(S.tapT); S.tapT = setTimeout(() => { S.tapped = null; }, 700); S.ses.act({ type: 'go', to: id }); paintPins(v); if (store.hints < 1) { store.hints = 1; S.hud = null; refresh(); } }
+const HINTS = ['點一個圖示，馬上跑過去', '湊齊泡泡裡的貨，送過去點燈', '靠近對手，按手掌順走他的貨'];
+function paintGrab() { const b = L.sheet.querySelector('.grab'); if (!b) return; const on = S.prey >= 0; b.classList.toggle('hot', on); b.disabled = !on; b.replaceChildren(on ? img(look(S.prey)) : '', icon('grab')); if (on) buzz(12); }
+function refresh(force = false) {
+  const v = S.shown; if (!v || S.screen !== 'game') return;
+  renderTop();
+  if (['run', 'ready'].includes(v.phase)) {
+    if (world.stage !== 'town') return;
+    paintPins(v);
+    const p = me(), cap = capacity(p), shop = p.at === 'lamps' && v.phase === 'run' && p.tools.length < TOOL_IDS.length, price = toolPrice(p);
+    if (store.hints === 1 && p.lamps > 0) store.hints = 2; if (store.hints === 2 && p.cd > 0) store.hints = 3;
+    const key = JSON.stringify([p.goods, p.coins, p.skill, p.lucky, p.tools, shop, store.hints, cap]);
+    if (key === S.hud && !force) return; S.hud = key;
+    const bag = GOOD_IDS.flatMap((g) => Array(p.goods[g]).fill(g)), had = { ...S.had }; S.had = { ...p.goods };
+    setSheet('hud', !shop && store.hints < HINTS.length && h('p.tipline', HINTS[store.hints]),
+      shop && h('div.shop', TOOL_IDS.map((t) => { const own = p.tools.includes(t); return h('button.tool', { disabled: own || p.coins < price, 'aria-label': TOOLS[t].name, onclick: () => S.ses.act({ type: 'buy', tool: t }) }, img(t), own ? icon('check') : h('span.lp', icon('coin'), price)); })),
+      h('div.dock', h('div.bag', h('span.lp', icon('coin'), h('b', p.coins)), h('div.slots', Array.from({ length: cap }, (_, i) => h('span', bag[i] && img(bag[i], (had[bag[i]] = (had[bag[i]] ?? 0) - 1) < 0 ? 'new' : '', GOODS[bag[i]].name))))),
+        h('button.act.skill', { disabled: !p.skill, 'aria-label': p.skill ? SKILLS[p.skill].name : '絕招', onclick: () => S.ses.act({ type: 'skill' }) }, icon(p.skill ?? 'cup')),
+        h('button.act.grab', { disabled: true, 'aria-label': '順走對手的貨', onclick: () => S.ses.act({ type: 'rob' }) })));
+    paintGrab(); return;
+  }
+  if (S.busy) return;
+  if (v.phase === 'bid') { if (!S.hud || force) { S.hud = 'bid'; const p = me(); setSheet(`bid${p.done || S.sent ? ' idle' : ''}`, p.done || S.sent ? h('div.waiting', h('div.spin'), '等大家出價') : bidSheet(v)); } else if ((me().done || S.sent) && !L.sheet.classList.contains('idle')) { S.hud = null; refresh(); } }
+  else if (v.phase === 'end' && S.hud !== 'end') { S.hud = 'end'; setSheet('game end', endSheet(v)); }
 }
-/** 用得上的人情才出現，按一下就用 */
-const chip = (k, on, set) => h('button.chip', { 'aria-pressed': on, onclick: () => { sfx.tap(); set(!on); } }, icon(k), h('span', TIPS[k].name));
 const main = (kids, fn, disabled = false) => h('button.btn.main.wide', { onclick: fn, disabled }, kids);
-const order = (g, have, props) => h(props ? 'button.order' : 'div.order', props ?? {}, wantRow(g.want, have), h('span.to'), h('span.lp', icon('lamp'), `+${g.lamps}`), h('span.lp', icon('coin'), `+${g.coins}`));
-/** 第一次玩的幾句提示，之後就不再出現 */
-const HINTS = ['客人想要泡泡裡的貨。先點一個產地去拿。', '湊齊了就送過去，點亮一盞燈。', '缺錢就去大市集賣貨。'];
-const hint = (v) => { const n = store.hints; if (n >= HINTS.length) return null; if (S.hintAt !== v.step) { if (S.hintAt) store.hints = n + 1; S.hintAt = v.step; } return HINTS[store.hints] ? h('p.hint', HINTS[store.hints]) : null; };
-
-const prices = (v, plus = 0) => h('div.prices', GOOD_IDS.map((g) => h(`span.pr${v.hot === g ? '.hot' : ''}`, img(g, '', GOODS[g].name), h('b', v.price[g] + plus))));
-function planSheet(v) {
-  const id = S.sel, me = v.players[v.you];
-  if (!id) return hint(v);
-  const p = PLACES[id], cost = v.me.goes[id], stay = id === me.at, canRide = v.me.tips.includes('carriage') && !stay && cost !== 0, ride = S.ride && canRide, ok = cost !== undefined || ride;
-  const g = id === 'palace' ? { want: v.palace, lamps: 3, coins: 2 } : v.guests.find((q) => q.at === id);
-  const get = p.kind === 'source' ? h('span.lp', img(p.good), `×${v.stock[p.good]}`) : p.kind === 'shop' ? h('span.lp', icon('coin'), v.me.toolPrice, h('span.to'), icon('lamp'), '+1') : null;
-  return [h('div.dest', h('b.nm', p.name), get), p.kind === 'sell' && prices(v), g && order(g, me.goods), canRide && h('div.chips', chip('carriage', ride, (x) => { S.ride = x; renderSheet(); })),
-    main([h('span', !ok ? (v.sky === 'fog' ? '渡輪停駛' : '車錢不夠') : stay ? '留下' : '出發'), ok && !ride && cost > 0 && h('span.cost', icon('coin'), cost)], () => send({ type: 'go', to: id, tip: ride ? 'carriage' : undefined }), !ok)];
-}
-
-function draft(v) {
-  if (S.draft) return S.draft;
-  const me = v.players[v.you], at = me.at, p = PLACES[at], d = { take: 99, sell: { coffee: 0, tile: 0, rose: 0, rug: 0 }, buy: null, pick: null, tips: new Set(), serve: false };
-  if (v.here) d.serve = !lacking(me.goods, v.here.want);
-  if (p.kind === 'tips' && v.me.draw) d.pick = v.me.draw[0];
-  return (S.draft = d);
-}
-function actSheet(v) {
-  const me = v.players[v.you], at = me.at, p = PLACES[at], d = draft(v), T = v.me.tips, again = () => renderSheet();
-  const use = (k) => T.includes(k) && chip(k, d.tips.has(k), (on) => { on ? d.tips.add(k) : d.tips.delete(k); if (k === 'friend') d.serve = on; again(); });
-  const out = [], chips = [], verbs = [], left = { ...me.goods }, w = v.here;
-  let coins = 0;
-  if (w) {
-    const miss = lacking(me.goods, w.want), can = !miss || (miss === 1 && d.tips.has('friend'));
-    if (!can) d.serve = false;
-    if (miss === 1) chips.push(use('friend'));
-    out.push(order(w, me.goods, can ? { 'aria-pressed': d.serve, onclick: () => { d.serve = !d.serve; sfx.tap(); again(); } } : null));
-    if (d.serve) { verbs.push('交貨'); coins += w.coins; for (const g of GOOD_IDS) left[g] = Math.max(0, left[g] - w.want[g]); }
-  }
-  const room = v.me.cap - total(left), purse = me.coins + coins;
-  if (p.kind === 'source') {
-    const here = v.players.filter((q) => q.at === at).length, early = d.tips.has('early'), free = me.tools.includes('helper') || early, stock = v.stock[p.good];
-    const most = Math.max(0, Math.min(stock, room, free ? 99 : purse)); d.take = clamp(d.take, 0, most);
-    out.push(h('div.take', img(p.good), h('b', `×${stock}`), here > 1 && !early && h('small', `${here} 人平分`), stepper(d.take, 0, most, (n) => { d.take = n; again(); })));
-    chips.push(use('early')); if (d.take) { verbs.push(`拿 ${d.take}`); if (!free) coins -= d.take; }
-  } else if (p.kind === 'sell') {
-    const plus = (me.tools.includes('sign') ? 1 : 0) + (d.tips.has('tongue') ? 2 : 0), own = GOOD_IDS.filter((g) => left[g] > 0); let sum = 0;
-    for (const g of GOOD_IDS) { d.sell[g] = Math.min(d.sell[g], left[g]); sum += d.sell[g] * (v.price[g] + plus); }
-    // 點一下多賣一件，賣滿再點就歸零
-    out.push(own.length ? h('div.sells', own.map((g) => h('button.sell', { 'aria-pressed': d.sell[g] > 0, 'aria-label': `賣${GOODS[g].name}`, onclick: () => { d.sell[g] = (d.sell[g] + 1) % (left[g] + 1); sfx.pick(); again(); } }, img(g), h('span.lp', icon('coin'), v.price[g] + plus), h('b', `${d.sell[g]}/${left[g]}`))), h('button.sell.all', { onclick: () => { const full = own.every((g) => d.sell[g] === left[g]); for (const g of own) d.sell[g] = full ? 0 : left[g]; sfx.pick(); again(); } }, '全部')) : prices(v, plus));
-    if (own.length) chips.push(use('tongue')); if (sum) { verbs.push('賣出'); coins += sum; }
-  } else if (p.kind === 'shop') {
-    const cost = Math.max(0, v.me.toolPrice - (d.tips.has('smith') ? 4 : 0)), can = purse >= cost; if (!can) d.buy = null;
-    out.push(h('div.shop', TOOL_IDS.map((t) => h('button.tool', { disabled: me.tools.includes(t) || !can, 'aria-pressed': d.buy === t, 'aria-label': `${TOOLS[t].name}，${TOOLS[t].line}`, onclick: () => { d.buy = d.buy === t ? null : t; sfx.pick(); again(); } }, img(t), me.tools.includes(t) && icon('check')))),
-      h('p.hint', d.buy ? TOOLS[d.buy].line : can ? '每件工具都點亮一盞燈' : h('span.lp', icon('coin'), `還差 ${cost - purse}`)));
-    chips.push(use('smith')); if (d.buy) { verbs.push('買下'); coins -= cost; }
-  } else if (p.kind === 'tips' && v.me.draw) {
-    out.push(h('div.shop.two', v.me.draw.map((t) => h('button.tool', { 'aria-pressed': d.pick === t, onclick: () => { d.pick = t; sfx.pick(); again(); } }, icon(t), h('small', TIPS[t].line))))); verbs.push('記住');
-  }
-  const used = chips.filter(Boolean), near = neighbours(v), offers = near.filter((i) => v.players[i].offer);
-  return [out, used.length > 0 && h('div.chips', used),
-    offers.map((i) => { const o = v.players[i].offer; return h('div.offer', face(i), what(o.give), icon('swap'), what(o.get), h('button.btn.small.main', { disabled: !has(me, o.get), onclick: () => { sfx.tap(); S.ses.act({ type: 'accept', from: i, ...o }); } }, '換')); }),
-    h('div.stick', near.length > 0 && rnd('swap', '換貨', swapBox, me.offer ? 'on' : ''), main([h('span', verbs.join('、') || '繼續'), coins !== 0 && h('span.cost', icon('coin'), coins > 0 ? `+${coins}` : `−${-coins}`)], () => send({ type: 'do', take: p.kind === 'source' ? d.take : undefined, sell: d.sell, buy: d.buy, pick: d.pick, serve: d.serve, tips: [...d.tips] })))];
-}
-function stepper(n, min, max, set) { const b = (id, l, k, off) => h('button', { 'aria-label': l, disabled: off, onclick: () => { sfx.tap(); set(k); } }, icon(id)); return h('div.stepper', b('minus', '少一件', n - 1, n <= min), h('b', n), b('plus', '多一件', n + 1, n >= max)); }
-const has = (q, k) => (k === 'coins' ? q.coins >= 3 : q.goods[k] > 0);
-const neighbours = (v) => v.players.map((_, i) => i).filter((i) => i !== v.you && v.players[i].at === v.players[v.you].at && !v.players[i].done);
-/** 面對面換貨：上面選我給的，下面選我要的 */
-function swapBox() {
-  const v = S.shown, me = v.players[v.you], near = neighbours(v), KS = [...GOOD_IDS, 'coins'], s = (S.swap ??= {});
-  if (me.offer) { sfx.back(); S.ses.act({ type: 'offer' }); return; }
-  const row = (list, key) => h('div.pickrow', list.map((k) => h('button', { 'aria-pressed': s[key] === k, 'aria-label': k === 'coins' ? '3 元' : GOODS[k].name, onclick: () => { s[key] = s[key] === k ? null : k; if (key === 'give' && s.get === k) s.get = null; sfx.tap(); swapBox(); } }, what(k))));
-  openModal('swap', row(KS.filter((k) => has(me, k)), 'give'), icon('swap', 'mid'), row(KS.filter((k) => k !== s.give && near.some((i) => has(v.players[i], k))), 'get'),
-    main('問問看', () => { sfx.offer(); S.ses.act({ type: 'offer', give: s.give, get: s.get }); closeModal(); }, !s.give || !s.get));
-}
+function send(a) { if (S.sent) return; S.sent = true; sfx.go(); S.ses.act(a); S.hud = null; refresh(); }
 
 function bidSheet(v) {
   const me = v.players[v.you], lot = LOTS[v.lot]; S.bid = clamp(S.bid, 0, me.coins);
@@ -498,7 +434,7 @@ function bidSheet(v) {
   const set = (n) => { S.bid = clamp(n, 0, me.coins); num.textContent = S.bid; range.value = S.bid; go.textContent = S.bid ? '出價' : '跳過'; };
   const range = h('input', { type: 'range', min: 0, max: me.coins, step: 1, value: S.bid, 'aria-label': '出價', oninput: (e) => { set(+e.target.value); sfx.tap(); } });
   if (!S.bid) go.textContent = '跳過';
-  return [h('div.dest', h('b.nm', lot.name), h('span.lp.big', icon('lamp'), `+${lot.lamps}`, lot.tip && icon('friend'))),
+  return [h('div.dest', h('span.lp.big', icon('coin'), me.coins), h('span.lp.big', icon('lamp'), `+${lot.lamps}`, lot.tip && icon('friend'))),
     h('div.bidrow', h('button', { 'aria-label': '少 1 元', onclick: () => { set(S.bid - 1); sfx.tap(); } }, icon('minus')), h('div', icon('coin'), num), h('button', { 'aria-label': '多 1 元', onclick: () => { set(S.bid + 1); sfx.tap(); } }, icon('plus'))), range, go];
 }
 function endSheet(v) {
@@ -510,7 +446,7 @@ function endSheet(v) {
 function help() {
   sfx.tap();
   const step = (pic, t, d) => h('div.how', h('div.pic', pic), h('div', h('b', t), h('p', d)));
-  openModal('help', step(img('rug'), '去產地拿貨', '一件 1 元'), step(img('flower'), '送給客人', '湊齊泡泡裡的貨就點亮燈'), step(icon('coin'), '賣掉多的', '到大市集換錢'), step(img('teapot'), '買工具', '每件也點亮一盞燈'), step(icon('lamp'), '先點滿的人贏', '晚上還能競標老燈'));
+  openModal('help', step(icon('walk'), '點圖示就跑過去', '站在產地會自動裝貨'), step(img('flower'), '湊齊泡泡裡的貨', '第一個送到的人點亮燈'), step(icon('grab'), '靠近就能順走貨', '也小心別人靠近你'), step(img('pony'), '賣貨換錢，買工具', '跑更快、載更多'), step(icon('lamp'), '燈最多的人贏', '每晚還能競標老燈'));
 }
 function settings() {
   sfx.tap();

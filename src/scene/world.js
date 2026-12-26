@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { makeSky, makeWater, Particles, Birds } from './fx.js';
 import { makePlaza, makeTower, makeFerry, makeSkyline, ROW } from './city.js';
-import { makeTown, journey, SPOTS, Cart, goodMesh, HARBOR } from './town.js';
+import { makeTown, onRoad, SPOTS, Cart, goodMesh, HARBOR } from './town.js';
 import { Folk, makeCat } from './folk.js';
 import { glow, canvasTexture, G, toon, Kit } from './kit.js';
 import { COLORS as HUES, GOOD_IDS } from '../data.js';
@@ -114,11 +114,11 @@ this.lamps = this.town.lamps;
     const u = this.sky.u;
     u.top.value.copy(N.top); u.mid.value.copy(N.mid); u.low.value.copy(N.low); u.orb.value.copy(N.orb); u.night.value = N.star; u.t.value = this.time;
     const w = this.water.u;
-    w.deep.value.copy(N.deep); w.far.value.copy(N.far); w.glint.value.copy(N.glint); if (this.view === 'map') { w.far.value.lerp(N.deep, 0.86); w.glint.value.multiplyScalar(0.03); } w.lamp.value = N.lit; w.t.value = this.time;
+    w.deep.value.copy(N.deep); w.far.value.copy(N.far); w.glint.value.copy(N.glint); if (this.view === 'map' || this.view === 'chase') { w.far.value.lerp(N.deep, 0.86); w.glint.value.multiplyScalar(0.03); } w.lamp.value = N.lit; w.t.value = this.time;
     this.hemi.color.copy(N.hemi); this.hemi.groundColor.copy(N.soil); this.hemi.intensity = N.hi;
     this.sun.color.copy(N.sun); this.sun.intensity = N.si;
     this.scene.fog.color.copy(N.fog);
-    const far = this.view === 'map' ? this.pos.distanceTo(this.look) : 0, thick = this.mood === 'fog';
+    const far = this.view === 'map' || this.view === 'chase' ? this.pos.distanceTo(this.look) : 0, thick = this.mood === 'fog';
     this.scene.fog.near = far + (thick ? 6 : 26); this.scene.fog.far = far + (thick ? 62 : 150);
     const [B, F] = this.skyline.layers;
     B.mat.color.copy(N.back); F.mat.color.copy(N.front); B.lm.opacity = N.lit ** 3 * 0.75; F.lm.opacity = N.lit ** 3;
@@ -185,7 +185,7 @@ this.lamps = this.town.lamps;
     for (const g of v.guests) { seen.add(g.id); if (this.guests.has(g.id)) continue; const f = new Folk(g.look), [x, z] = SPOTS[g.at], b = this.#blob(); f.root.position.set(x + 3.1, 0, z - 0.55); f.root.rotation.y = -0.35; b.position.set(x + 3.1, 0.03, z - 0.53); this.town.group.add(f.root, b); f.play('hop'); this.guests.set(g.id, { folk: f, at: g.at, blob: b }); }
     for (const [id, q] of this.guests) if (!seen.has(id) && !q.leaving) { q.leaving = true; const x0 = q.folk.root.position.x; q.folk.play('walk'); q.folk.root.rotation.y = Math.PI / 2; this.tween(1.4, (t) => { q.folk.root.position.x = x0 + t * 3; q.blob.position.x = x0 + t * 3; q.folk.root.scale.setScalar(1 - Math.max(0, t - 0.75) * 4); }, lin).then(() => { q.folk.dispose(); q.blob.removeFromParent(); this.guests.delete(id); }); }
     if (!keep) this.#line();
-    if (v.cat !== this.catAt) { this.catAt = v.cat; const [x, z] = SPOTS[v.cat]; this.cat.visible = true; this.cat.position.set(x - 3.4, 0, z + 0.9); }
+    if (v.cat && v.cat !== this.catAt) { this.catAt = v.cat; const [x, z] = SPOTS[v.cat]; this.cat.visible = true; this.cat.position.set(x - 3.4, 0, z + 0.9); }
   }
   /** 同一個地方的人排成一排；自己站中間 */
   #line() {
@@ -205,43 +205,31 @@ this.lamps = this.town.lamps;
   /** 小螢幕選了地方，地圖就靠過去看清楚；沒選就回到全景 */
   focus(id) { if (id) { this.pan.set(SPOTS[id][0] * 0.8, 0, SPOTS[id][1] * 0.8); this.zoom = Math.max(this.zoom, 1.4); this.close1 = true; } else if (this.close1) { this.pan.set(0, 0, 0); this.zoom = 1; this.close1 = false; } this.speed = 4.5; }
 
-  /** 大家同時出發。me 是鏡頭跟著的人。 */
-  async walk(list, me, wait, cue = () => {}) {
-    const gen = ++this.gen;
-    this.#stage('town');
-    const longest = Math.max(1, ...list.map((l) => l.path.length - 1));
-    const sec = (n) => 1.4 + n * 1.45;
-    this.view = 'walk'; this.speed = 3.4; this.camHead = null; this.walked = 0;
-    const mine = list[me], jobs = [];
-    this.placeId = mine?.path.at(-1) ?? null;
-    let ferry = 0;
-    for (const l of list) {
-      const w = this.walkers[l.i], steps = l.path.length - 1;
-      if (!w || !steps) continue;
-      const j = journey(l.path), from = w.slot.clone();
-      w.going = true; w.folk.play('walk'); w.boat = this.town.boats[ferry++ % 6];
-      let was = 'walk';
-      jobs.push(this.tween(sec(steps), (t) => {
-        if (gen !== this.gen) return;
-        const kind = j.at(t, w.pos, D);
-        const lead = smoothstep(t, 0, 0.12); // 從站的位置順順地接上路
-        w.pos.x = lerp(from.x, w.pos.x, lead); w.pos.z = lerp(from.z, w.pos.z, lead);
-        const side = (((l.i * 5) % 6) / 5 - 0.5) * 1.3 * lead * (1 - smoothstep(t, 0.9, 1)); w.pos.x += D.z * side; w.pos.z -= D.x * side;
-        w.head = Math.atan2(D.x, D.z);
-        w.sail = kind === 'ferry';
-        if (kind !== was) { if (kind === 'ferry') { w.folk.play(null); if (l.i === me) cue('board'); } else if (was === 'ferry') { w.folk.play('walk'); w.boat.visible = false; if (l.i === me) cue('land'); } was = kind; }
-        w.pace = t;
-      }, soft).then(() => { w.going = w.sail = false; if (w.boat) w.boat.visible = false; w.at = l.path.at(-1); if (gen === this.gen) { w.folk.play(null); this.#line(); } }));
-    }
-    if (mine && mine.path.length > 1) cue('steps');
-    else { this.view = 'map'; await wait(900); if (gen === this.gen && mine) this.showPlace(mine.path[0]); }
-    if (mine && mine.path.length > 1) { await wait(sec(mine.path.length - 1) * 1000 - 550); if (gen !== this.gen) return; this.showPlace(this.placeId); }
-    await Promise.all(jobs);
-    if (gen !== this.gen) return;
-    list.forEach((l) => { const w = this.walkers[l.i]; if (w) { w.at = l.path.at(-1); w.going = false; } });
-    this.#line();
+  /** 每一格畫面都把人擺到規則引擎算出來的位置 */
+  follow(players) {
+    let moved = false, ferry = 0;
+    this.walkers.forEach((w, i) => {
+      const p = players[i]; if (!p) return;
+      const going = !!p.seg;
+      if (going) {
+        const kind = onRoad(p.seg, p.s, TO, D), side = (((i * 5) % 6) / 5 - 0.5) * 1.3 * (kind === 'ferry' ? 0.3 : 1);
+        TO.x += D.z * side; TO.z -= D.x * side;
+        if (w.pos.distanceToSquared(TO) > 60) w.pos.copy(TO); else w.pos.lerp(TO, 0.35);
+        w.head = lerpAngle(w.head ?? 0, Math.atan2(D.x, D.z), 0.25);
+        w.sail = kind === 'ferry'; if (w.sail) { const b = this.town.boats[ferry++ % 6]; if (w.boat && w.boat !== b) w.boat.visible = false; w.boat = b; } else if (w.boat) { w.boat.visible = false; w.boat = null; }
+      } else if (w.boat) { w.boat.visible = false; w.boat = null; w.sail = false; }
+      const step = going && p.frozen <= 0 ? 'walk' : null;
+      if (step !== w.step) { w.step = step; if (step) w.folk.play('walk'); else if (w.folk.act?.name === 'walk') w.folk.play(null); }
+      if (step && !w.folk.act) w.folk.play('walk');
+      if (w.at !== p.at) { w.at = p.at; moved = true; }
+      w.going = going; w.fast = p.boost > 0;
+    });
+    if (moved) this.#line();
   }
-  static walkMs(list) { return (1.4 + Math.max(0, ...list.map((l) => l.path.length - 1)) * 1.45) * 1000 + 500; }
+  /** 開市時鏡頭跟著自己跑；拉遠可以看整座城 */
+  showChase(snap = false) { this.#stage('town'); this.view = 'chase'; this.placeId = null; this.speed = 3.6; if (snap) { this.cut = true; } }
+  get wide() { return this.view === 'chase' && this.zoom < 0.62; }
+  toggleWide() { this.zoom = this.wide ? 1 : 0.45; }
 
   #bulb(n, r, c) { const { p } = this.lamps[n]; this.bulbs.setMatrixAt(n, M.makeScale(r, r, r).setPosition(p.x, p.y, p.z)); this.caps.setMatrixAt(n, M.makeTranslation(p.x, p.y + r + 0.04, p.z)); this.bulbs.setColorAt(n, TMP.set(c)); this.bulbs.instanceMatrix.needsUpdate = this.caps.instanceMatrix.needsUpdate = this.bulbs.instanceColor.needsUpdate = true; }
   /** 點亮城裡的一盞燈 */
@@ -330,6 +318,11 @@ this.lamps = this.town.lamps;
       look.set(1.2 + this.pan.x, 0, 0.6 + this.pan.z); pos.set(look.x, Math.sin(tilt) * d, look.z + Math.cos(tilt) * d);
       return;
     }
+    if (this.view === 'chase') {
+      const w = this.walkers[this.data?.you], far = fit(30, 23.5, 34), near = fit(pt ? 13.5 : 19, pt ? 12 : 11, 34), z = clamp((this.zoom - 0.45) / 0.55, 0, 1.6), k = soft(Math.min(1, z));
+      this.fovTo = 34; const d = lerp(far, near, k) / Math.max(1, 1 + (z - 1) * 0.6), tilt = lerp(pt ? 1.16 : 0.94, 0.82, k);
+      look.set(lerp(1.2, clamp((w?.pos.x ?? 0) * 0.86, pt ? -9 : -7, pt ? 9 : 7), k), 0, lerp(0.6, clamp((w?.pos.z ?? 0) * 0.86, -8, pt ? 4 : 5), k)); pos.set(look.x, Math.sin(tilt) * d, look.z + Math.cos(tilt) * d); return;
+    }
     if (this.view === 'walk') {
       const w = this.walkers[this.data?.you];
       if (w) { this.walked += this.step ?? 0; this.speed = 3.4 + 11 * smoothstep(this.walked, 0.4, 1.8); const s = this.camHead = lerpAngle(this.camHead ?? w.head ?? 0, w.head ?? 0, 1 - Math.exp(-(this.step ?? 0) * 2.6)), back = (pt ? 7.6 : 6.2) * this.#room(w.pos, s, pt ? 7.6 : 6.2); this.fovTo = pt ? 62 : 52; pos.set(w.pos.x - Math.sin(s) * back, (w.pos.y ?? 0) + 3.7, w.pos.z - Math.cos(s) * back); look.set(w.pos.x + Math.sin(s) * 3, (w.pos.y ?? 0) + 1.3, w.pos.z + Math.cos(s) * 3); this.#dodge(pos); }
@@ -358,6 +351,7 @@ this.lamps = this.town.lamps;
       const p = on.get(e.pointerId); if (!p) return;
       const dx = e.clientX - p[0], dy = e.clientY - p[1]; this.moved += Math.abs(dx) + Math.abs(dy);
       on.set(e.pointerId, [e.clientX, e.clientY]);
+      if (this.view === 'chase') { if (on.size === 2) { const [a, b] = [...on.values()], n = Math.hypot(a[0] - b[0], a[1] - b[1]); if (dist) this.zoom = clamp(this.zoom * (n / dist), 0.45, 1.6); dist = n; } return; }
       if (this.view !== 'map') return;
       const k = (this.pos.distanceTo(this.look) * 2 * Math.tan((this.fov * Math.PI) / 360)) / this.h;
       if (on.size === 1) { this.pan.x -= dx * k; this.pan.z -= dy * k * 1.25; this.drag = true; } else if (on.size === 2) { const [a, b] = [...on.values()], n = Math.hypot(a[0] - b[0], a[1] - b[1]); if (dist) this.zoom = clamp(this.zoom * (n / dist), 1, 3); dist = n; }
@@ -367,7 +361,7 @@ this.lamps = this.town.lamps;
       if (e.type === 'pointerup' && on.size === 1 && this.moved < 10 && this.view === 'map') { if (e.timeStamp - lastTap < 320) { lastTap = 0; if (this.zoom > 1.1) { this.zoom = 1; this.pan.set(0, 0, 0); } else { const k = (this.pos.distanceTo(this.look) * 2 * Math.tan((this.fov * Math.PI) / 360)) / this.h; this.pan.x += (e.clientX - (this.w - this.ins.right) / 2) * k; this.pan.z += (e.clientY - (this.h + this.ins.top - this.ins.bottom) / 2) * k; this.zoom = 1.9; } } else { lastTap = e.timeStamp; this.onTap?.(); } }
       on.delete(e.pointerId); if (on.size < 2) dist = 0; this.drag = false; };
     c.addEventListener('pointerdown', down); c.addEventListener('pointermove', move); c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
-    c.addEventListener('wheel', (e) => { if (this.view === 'map') { e.preventDefault(); this.zoom = clamp(this.zoom * Math.exp(-e.deltaY * 0.0012), 1, 3); } }, { passive: false });
+    c.addEventListener('wheel', (e) => { if (this.view === 'chase') { e.preventDefault(); this.zoom = clamp(this.zoom * Math.exp(-e.deltaY * 0.0012), 0.45, 1.6); } if (this.view === 'map') { e.preventDefault(); this.zoom = clamp(this.zoom * Math.exp(-e.deltaY * 0.0012), 1, 3); } }, { passive: false });
   }
 
   // ══ 迴圈 ══
@@ -386,7 +380,7 @@ this.lamps = this.town.lamps;
     const loop = (t) => {
       this.raf = document.hidden ? 0 : requestAnimationFrame(loop);
       // 走路、拖地圖、演出時每秒 60 張；畫面沒什麼在動就 30 張，手機不燙也省電
-      const busy = !this.mobile || this.drag || this.view === 'walk' || this.tweens.size > 0 || this.settling;
+      const busy = !this.mobile || this.drag || this.view === 'walk' || this.view === 'chase' || this.tweens.size > 0 || this.settling;
       const fps = this.save ? 30 : busy ? this.fps : 30;
       if (t < due - 2) return;
       due = Math.max(due + 1000 / fps, t);
@@ -407,7 +401,7 @@ this.lamps = this.town.lamps;
     const dt = real * this.slow; this.step = real;
     this.time += dt;
     for (const w of [...this.tweens]) { w.t = Math.min(1, w.t + real / w.sec); w.fn(w.curve(w.t)); if (w.t >= 1) { this.tweens.delete(w); w.done(); } }
-    this.#light(real);
+    this.onStep?.(real); this.#light(real);
     const T = this.time, near = 1 - Math.exp(-dt * 6);
     if (this.stage === 'plaza') {
       for (const p of this.people) {
@@ -420,7 +414,7 @@ this.lamps = this.town.lamps;
       const f = this.ferry.group; f.position.x = -46 + ((T * 1.1) % 100); f.position.y = -1.6 + Math.sin(T) * 0.08; if (Math.random() < real * 3) this.fx.burst(f.position.clone().add(V(-0.4, 5.3, 0)), { n: 1, color: '#8c94b0', dark: true, speed: 0.3, up: 0.8, dir: V(-0.8, 0, 0), size: 2.2, life: 3 });
       if (this.lotG) { this.lotG.rotation.y = T * 0.8; if (!this.lotG.userData.fly && this.lotG.userData.up) this.lotG.position.y = this.lotY + Math.sin(T * 1.6) * 0.07; if (Math.random() < real * 14) this.fx.burst(this.lotG.position.clone().add(V(0, 0.4, 0)), { n: 1, color: '#ffe6a8', speed: 0.7, size: 0.14, life: 1.1, spread: 0.8 }); }
     } else this.#town(dt, real, near);
-    if (this.now.star < 0.5) this.gulls.fly(T, this.stage === 'town' ? (k, q, o) => { const a = q[1] * 6.283 + k * (0.16 + q[2] * 0.1); o.set(4 + Math.cos(a) * (8 + q[0] * 13), 7 + q[3] * 4 + Math.sin(k * 0.8 + q[0] * 9), -3 + Math.sin(a) * (5 + q[0] * 8)); } : (k, q, o) => { const a = q[1] * 6.283 + k * (0.25 + q[2] * 0.15); o.set(Math.cos(a) * (9 + q[0] * 9), 8 + q[3] * 3 + Math.sin(k * 0.8 + q[0] * 9), -16 + Math.sin(a) * 9); }, this.view === 'map' ? 1.5 : 0.9); else this.gulls.hide();
+    if (this.now.star < 0.5) this.gulls.fly(T, this.stage === 'town' ? (k, q, o) => { const a = q[1] * 6.283 + k * (0.16 + q[2] * 0.1); o.set(4 + Math.cos(a) * (8 + q[0] * 13), 7 + q[3] * 4 + Math.sin(k * 0.8 + q[0] * 9), -3 + Math.sin(a) * (5 + q[0] * 8)); } : (k, q, o) => { const a = q[1] * 6.283 + k * (0.25 + q[2] * 0.15); o.set(Math.cos(a) * (9 + q[0] * 9), 8 + q[3] * 3 + Math.sin(k * 0.8 + q[0] * 9), -16 + Math.sin(a) * 9); }, this.view === 'map' || this.wide ? 1.5 : 0.9); else this.gulls.hide();
     this.fx.update(dt);
     // 鏡頭
 for (const k of ['top', 'bottom', 'right']) this.ins[k] = this.cut ? this.inset[k] : lerp(this.ins[k], this.inset[k], 1 - Math.exp(-real * 5));
@@ -429,7 +423,7 @@ for (const k of ['top', 'bottom', 'right']) this.ins[k] = this.cut ? this.inset[
     this.cut = false;
     this.settling = this.pos.distanceToSquared(A2) > 0.09;
     this.pos.lerp(A2, k); this.look.lerp(B2, k); this.fov = lerp(this.fov, this.fovTo, k);
-    if (this.stage === 'town' && this.view !== 'map') { // 鏡頭碰到房子就從上面越過去
+    if (this.stage === 'town' && this.view !== 'map' && this.view !== 'chase') { // 鏡頭碰到房子就從上面越過去
       let up = 0; const p = this.pos;
       for (const [x, z, w, d, h] of this.town.solid) { const o = Math.hypot(Math.max(0, Math.abs(p.x - x) - w), Math.max(0, Math.abs(p.z - z) - d)); if (o < 2.4) up = Math.max(up, (h + 0.9) * (1 - smoothstep(o, 0.3, this.view === 'walk' ? 1 : 2.4))); }
       this.up = Math.max(up > p.y ? up : 0, lerp(this.up ?? 0, up > p.y ? up : 0, 1 - Math.exp(-real * 4)));
@@ -450,14 +444,15 @@ for (const k of ['top', 'bottom', 'right']) this.ins[k] = this.cut ? this.inset[
     this.onFrame();
   }
   #town(dt, real, near) {
-    const T = this.time, map = this.view === 'map', big = map ? 1.7 : 1;
+    const T = this.time, map = this.view === 'map' || this.view === 'chase', big = map ? (this.wide ? 1.8 : 1.35) : 1;
     for (const w of this.walkers) {
       const r = w.folk.root;
       w.scale = lerp(w.scale, big, 1 - Math.exp(-real * 4)); r.scale.setScalar(w.scale); w.cart.root.scale.setScalar(w.scale);
       if (!w.going && w.slot) { if (w.placed) w.pos.lerp(w.slot, near); else { w.pos.copy(w.slot); w.placed = true; } w.head = lerpAngle(w.head ?? 0, 0, near); }
       const h = w.head ?? 0, s = Math.sin(h), c = Math.cos(h), bob = w.sail ? Math.sin(T * 3 + w.i) * 0.05 : 0;
       r.position.set(w.pos.x, (w.pos.y || 0) + (w.sail ? -0.42 + bob : 0), w.pos.z);
-      r.rotation.y = h; w.folk.update(dt);
+      r.rotation.y = h; w.folk.update(dt * (w.going ? (w.fast ? 2.4 : 1.6) : 1));
+      if (w.fast && Math.random() < real * 26) this.fx.burst(V(r.position.x, r.position.y + 0.7, r.position.z), { n: 1, color: HUES[w.i], speed: 0.5, size: 0.4, life: 0.5 });
       const cr = w.cart.root, q = w.going ? 1 : 0; w.pull = lerp(w.pull ?? 0, q, 1 - Math.exp(-real * 7));
       const bx = lerp(0.95, -s * 1.45, w.pull) * w.scale, bz = lerp(-0.75, -c * 1.45, w.pull) * w.scale;
       cr.position.set(r.position.x + bx, r.position.y, r.position.z + bz); cr.rotation.y = lerp(-0.35, h, w.pull);
@@ -495,4 +490,4 @@ function makeLot(kind) {
 }
 const lerpAngle = (a, b, t) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
 const BALL = new THREE.SphereGeometry(1, 18, 12), COIN = new THREE.CylinderGeometry(0.15, 0.15, 0.04, 16), COINM = new THREE.MeshBasicMaterial({ color: 0xffc83c });
-const TMP = new THREE.Color(), M = new THREE.Matrix4(), A = V(0, 0, 0), B = V(0, 0, 0), D = V(0, 0, 0), A2 = V(0, 0, 0), B2 = V(0, 0, 0);
+const TMP = new THREE.Color(), M = new THREE.Matrix4(), A = V(0, 0, 0), B = V(0, 0, 0), D = V(0, 0, 0), TO = V(0, 0, 0), A2 = V(0, 0, 0), B2 = V(0, 0, 0);

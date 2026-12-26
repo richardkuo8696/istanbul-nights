@@ -25,12 +25,10 @@ const ROADWAY = {
 const curve = (pts) => new THREE.CatmullRomCurve3(pts.map(([x, z]) => V(x, 0, z)), false, 'centripetal');
 const LEGS = {};
 for (const [k, r] of Object.entries(ROADWAY)) LEGS[k] = [['walk', r.pre], [r.kind, r.mid], ['walk', r.post]].filter(([, p]) => p).map(([kind, p]) => { const c = curve(p); return { kind, c, len: c.getLength() }; });
-/** 一段旅程：path 是地名陣列。at(u) 寫入位置與方向，回傳 walk / bridge / ferry */
-export function journey(path, start = null) {
-  const legs = [];
-  for (let i = 1; i < path.length; i++) { const a = path[i - 1], b = path[i]; if (LEGS[`${a}-${b}`]) legs.push(...LEGS[`${a}-${b}`].map((l) => ({ ...l, rev: false }))); else legs.push(...[...LEGS[`${b}-${a}`]].reverse().map((l) => ({ ...l, rev: true }))); }
-  const len = legs.reduce((n, l) => n + l.len, 0);
-  return { len, legs, start, at(u, p, d) { let s = Math.max(0, Math.min(1, u)) * len; for (const l of legs) { if (s > l.len && l !== legs.at(-1)) { s -= l.len; continue; } const q = Math.min(1, s / l.len), t = l.rev ? 1 - q : q; l.c.getPointAt(t, p); l.c.getTangentAt(t, d); if (l.rev) d.negate(); p.y = l.kind === 'bridge' ? Math.sin(t * Math.PI) * 1.05 : 0; return l.kind; } return 'walk'; } };
+/** 兩個地方之間走了 s 遠時的位置與方向。長度和規則引擎的 ROADS 對齊。 */
+export function onRoad([a, b], s, p, d) {
+  const back = !LEGS[`${a}-${b}`], legs = back ? [...LEGS[`${b}-${a}`]].reverse() : LEGS[`${a}-${b}`];
+  for (const l of legs) { if (s > l.len && l !== legs.at(-1)) { s -= l.len; continue; } const q = Math.min(1, s / l.len), t = back ? 1 - q : q; l.c.getPointAt(t, p); l.c.getTangentAt(t, d); if (back) d.negate(); p.y = l.kind === 'bridge' ? Math.sin(t * Math.PI) * 1.05 : 0; return l.kind; }
 }
 
 // ── 貨物的模樣，產地、推車和小圖示共用 ──

@@ -54,6 +54,8 @@ export class LocalSession {
   emote(e) { this.room.emote(this.me, e); }
   profile(p) { this.room.profile(this.me, p); }
   signal() {}
+  /** 自己玩的時候，打開選單就暫停 */
+  pause(on) { this.room.paused = on; }
   configure(o) { this.room.configure(o); }
   start() { this.room.start(); }
   again() { this.room.again(); }
@@ -91,7 +93,6 @@ export class HostSession {
       this.tries = 0;
       if (!this.me) {
         this.me = this.room.join({ token: myToken(), ...this.profileData, peer: id, send: (m) => queueMicrotask(() => !this.closed && this.onMsg(m)) });
-        if (this.room.game) this.room.schedule();
       }
       this.onPeer(peer);
       this.onStatus('open');
