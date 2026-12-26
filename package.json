@@ -1,0 +1,24 @@
+{
+  "name": "istanbul-nights",
+  "version": "1.0.0",
+  "description": "伊斯坦堡：暗河之夜，3D 連線身分推理遊戲",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test test/*.test.js",
+    "broker": "peerjs --port 9001 --path /"
+  },
+  "dependencies": {
+    "@fontsource/cinzel": "^6.0.0",
+    "peerjs": "^1.5.5",
+    "qrcode-generator": "^2.0.4",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "peer": "^1.0.2",
+    "playwright-core": "^1.66.1",
+    "vite": "^8.4.6"
+  }
+}
