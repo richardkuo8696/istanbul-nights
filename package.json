@@ -1,17 +1,16 @@
 {
-  "name": "istanbul-nights",
+  "name": "istanbul-lamps",
   "version": "1.0.0",
-  "description": "伊斯坦堡：暗河之夜，3D 連線身分推理遊戲",
+  "description": "伊斯坦堡：千燈市集。進貨、賣貨、搶客人，搶先點亮整座市集的線上遊戲",
   "type": "module",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "test": "node --test test/*.test.js",
-    "broker": "peerjs --port 9001 --path /"
+    "broker": "peerjs --host 0.0.0.0 --port 9001 --path /"
   },
   "dependencies": {
-    "@fontsource/cinzel": "^6.0.0",
     "peerjs": "^1.5.5",
     "qrcode-generator": "^2.0.4",
     "three": "^0.188.0"

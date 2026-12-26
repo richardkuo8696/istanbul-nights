@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;overflow:hidden"><canvas id="v" style="width:100vw;height:100vh;display:block"></canvas><script type="module">
+import { World } from '/src/scene/world.js'; import { LOOK_IDS } from '/src/data.js'; import { Game } from '/src/engine.js'; import { choose } from '/src/bots.js';
+const q = new URLSearchParams(location.search);
+const w = window.w = new World(document.getElementById('v')); w.build(); w.stopped = true; cancelAnimationFrame(w.raf);
+let clock = 0; const timers = []; const wait = window.wait = (ms) => new Promise((r) => timers.push([clock + ms, r]));
+// 固定步長推進，截圖不受電腦快慢影響
+window.go = async (sec) => { for (let i = 0; i < sec * 30; i++) { clock += 33.34; for (const t of [...timers]) if (t[0] <= clock) { timers.splice(timers.indexOf(t), 1); t[1](); } w.update(1/30); await 0; await 0; await 0; await 0; } w.renderer.render(w.scene, w.camera); };
+const n = +(q.get('n') ?? 4), g = window.g = new Game({ players: LOOK_IDS.slice(0, n).map((l) => ({ name: l, look: l })), seed: 9 });
+for (let k = 0; k < +(q.get('steps') ?? 60) && !g.winner; k++) { const i = g.waiting()[0]; g.act(i, choose(g.view(i))); }
+while (g.phase !== 'plan') { const i = g.waiting()[0]; g.act(i, choose(g.view(i))); }
+w.setMood(q.get('mood') ?? 'day', true);
+w.setTown(g.view(0)); g.P.forEach((p, i) => { for (let k = 0; k < p.lamps; k++) w.lightLamp(i, Object.keys(w.data.stock)[0] && ['bazaar','lamps','port','palace','cafe','tiles','rose','caravan'][(k * 3 + i) % 8], true); });
+if (q.has('weather')) w.weather = q.get('weather');
+if (q.get('place')) { const at = q.get('place'); const v = g.view(0); for (let i = 0; i < +(q.get('here') ?? 3); i++) v.players[i].at = at; w.showPlace(at); w.setTown(v); w.showPlace(at); w.inset.bottom = +(q.get('b') ?? 0); } else if (q.has('plaza')) { w.setPeople(g.P.map((p, i) => ({ key: i, look: p.look, lamps: p.lamps }))); w.showPlaza(q.get('plaza') === 'home'); if (q.get('lot')) w.raiseLot(q.get('lot')); } else { w.showMap(true); w.inset.bottom = +(q.get('b') ?? 0); }
+await go(1.5);
+window.sheet = async (fn, times, cols = 3) => { const c = document.createElement('canvas'); const W = innerWidth / cols, H = innerHeight / cols; c.width = innerWidth; c.height = H * Math.ceil(times.length / cols); const x = c.getContext('2d'); fn(); let at = 0, i = 0; for (const t of times) { await go(t - at); at = t; x.drawImage(w.renderer.domElement, (i % cols) * W, Math.floor(i / cols) * H, W, H); i++; } document.body.replaceChildren(c); };
+document.title = 'ready';
+</script>
