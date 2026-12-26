@@ -41,6 +41,7 @@ await b.reload(); await until(b, () => __ist.S.shown?.phase); log('乙重新整�
 await run([a, b, c], () => S(a, () => __ist.S.shown?.phase === 'bid')); log('第一個晚上的拍賣');
 a.on('dialog', (d) => d.accept()); await a.reload(); await until(a, () => __ist.S.shown?.phase, 40000); await until(b, () => !document.body.classList.contains('lost') && __ist.S.ses.conn?.open, 40000); log('房主重新整理後接著玩');
 await run([a, b, c], () => S(a, () => __ist.S.shown?.day === 2)); log('第二天');
-await c.close(); await run([a, b], () => S(a, () => __ist.S.off[2] && __ist.S.shown?.phase === 'run'), 60000); log('丙離線，由電腦接手');
+const seat = await S(c, () => __ist.S.shown.you); await c.close(); await run([a, b], () => a.evaluate((i) => __ist.S.off[i] && __ist.S.shown?.phase === 'run', seat), 60000); // 座位看誰先進來，不一定是第三個
+ log('丙離線，由電腦接手');
 console.log(errs.length ? errs : '沒有錯誤');
 await browser.close(); await site.close(); process.exit(errs.length ? 1 : 0);
