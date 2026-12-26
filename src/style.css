@@ -17,6 +17,7 @@ h1, h2, .title b, .bidn, .big > b { font-family: Lampserif, 'Noto Serif TC', ser
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 8px 18px; border-radius: 14px; background: #2b3b7c; border: 2px solid var(--ink); box-shadow: 0 4px 0 var(--ink); pointer-events: auto; transition: transform .08s, box-shadow .08s, filter .15s; }
 .btn:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
 .btn.main { background: var(--amber); color: var(--ink); font-size: 1.08em; }
+.room .btn { padding-inline: 14px; } .room .btn span { white-space: nowrap; }
 .btn.wide { flex: 1; min-height: 52px; }
 .btn.ghost { background: transparent; border-color: var(--line); box-shadow: none; color: var(--dim); }
 .btn.small { min-height: 40px; padding: 5px 14px; box-shadow: 0 3px 0 var(--ink); font-size: .95em; } .btn.small.ghost { box-shadow: none; }
