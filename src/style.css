@@ -52,7 +52,7 @@ h1, h2, .title b, .bidn, .big > b { font-family: Lampserif, 'Noto Serif TC', ser
 .stick p { flex: 1; }
 .home { background: none; border: 0; padding-bottom: calc(26px + env(safe-area-inset-bottom)); max-height: 100%; } .home::before { display: none; }
 .logo { text-align: center; text-shadow: 0 3px 0 var(--ink), 0 0 26px #0008; margin-bottom: 6px; } .logo small { font-size: 18px; letter-spacing: .5em; margin-right: -.5em; color: #ffd27a; -webkit-text-stroke: 5px var(--ink); paint-order: stroke fill; } .logo h1 { font-size: clamp(56px, 17vw, 88px); line-height: 1.05; color: #fff6df; -webkit-text-stroke: 7px var(--ink); paint-order: stroke fill; } .logo p { font-size: 17px; -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; }
-input:not([type]), input[type=text] { width: 100%; min-height: 48px; border-radius: 14px; border: 2px solid var(--ink); background: var(--cream); color: var(--ink); padding: 8px 16px; text-align: center; user-select: text; -webkit-user-select: text; } input::placeholder { color: #7c7090; }
+input:not([type]), input[type=text] { font-size: max(16px, 1em); width: 100%; min-height: 48px; border-radius: 14px; border: 2px solid var(--ink); background: var(--cream); color: var(--ink); padding: 8px 16px; text-align: center; user-select: text; -webkit-user-select: text; } input::placeholder { color: #7c7090; }
 .join { display: flex; gap: 8px; } .join input { flex: 1; min-width: 0; letter-spacing: .15em; }
 .note { align-items: center; text-align: center; padding-block: 26px; }
 .spin { width: 26px; height: 26px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--amber); animation: spin 1s linear infinite; flex: none; } @keyframes spin { to { rotate: 1turn; } }

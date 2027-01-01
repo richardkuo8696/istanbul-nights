@@ -56,7 +56,7 @@ function home() {
   world.setPeople([]); world.showPlaza(true); world.setMood('dusk'); snd.setSong('night'); snd.setAir('sea');
   const code = new URLSearchParams(location.search).get('room');
   const name = h('input', { id: 'name', maxlength: 8, placeholder: '你的名字', value: store.name, autocomplete: 'nickname', 'aria-label': '你的名字', oninput: (e) => { store.name = e.target.value.trim(); } });
-  const codeIn = h('input', { id: 'code', inputmode: 'numeric', maxlength: 6, placeholder: '六位數房號', 'aria-label': '六位數房號', oninput: (e) => { if (validCode(e.target.value.trim())) join(e.target.value.trim()); } });
+  const codeIn = h('input', { id: 'code', inputmode: 'numeric', maxlength: 4, placeholder: '4 位數房號', 'aria-label': '4 位數房號', oninput: (e) => { if (validCode(e.target.value.trim())) join(e.target.value.trim()); } });
   const joinBtn = btn('door', '加入', () => { joinBtn.replaceWith(codeIn); codeIn.focus(); });
   L.pins.replaceChildren(); L.tags.replaceChildren(); tags = []; L.top.replaceChildren(h('div.r', touch && document.fullscreenEnabled && rnd('full', '全螢幕', fullscreen), rnd('help', '怎麼玩', help), rnd('gear', '設定', settings))); stayAwake();
   const invited = validCode(code ?? '');
@@ -89,7 +89,7 @@ function begin(make) {
 }
 function solo() { begin(({ profile: p }) => new LocalSession(onMsg, p)); }
 function create() { begin((o) => new HostSession({ ...o, code: newCode() })); }
-function join(code) { if (!validCode(code)) { toast('房號是六位數字'); $('#code')?.focus(); return; } sessionStorage.setItem('ist-join', code); begin((o) => new GuestSession({ ...o, code })); }
+function join(code) { if (!validCode(code)) { toast('房號是 4 位數字'); $('#code')?.focus(); return; } sessionStorage.setItem('ist-join', code); begin((o) => new GuestSession({ ...o, code })); }
 /** 網址帶著房號，重新整理或分享都能回到同一間；本機測試用的 peer 參數也留著 */
 function address(code) { const q = new URLSearchParams(location.search); if (code) q.set('room', code); else q.delete('room'); history.replaceState(null, '', location.pathname + (q.size ? `?${q}` : '')); }
 function leave() {
